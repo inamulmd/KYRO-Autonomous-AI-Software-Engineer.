@@ -19,6 +19,9 @@ export type ActionStatus =
   | "rejected";
 
 export interface ActionLog {
+  stepId?: string;
+  effectHash?: string;
+  contentHash?: string;
   taskId: string;
   workspace: string;
   id: string;
@@ -59,6 +62,7 @@ export const defaultAgentConfig = ( workspacePath: string = process.cwd(),): Age
   maxFileSizeToRead: 1024 * 1024,
   excludePatterns: [
     "node_modules",
+    ".kyro",
     ".git",
     "dist",
     "build",

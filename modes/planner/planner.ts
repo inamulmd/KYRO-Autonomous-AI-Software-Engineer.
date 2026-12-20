@@ -1,3 +1,4 @@
+import type { Recovery, TaskStore } from "../task-store.js";
 import { redact } from "../../ai/providers.js";
 import { RoutingSession, modelGateway } from "../../ai/model-gateway.js";
 import { PlanManager } from "./plan-manager.js";
@@ -10,6 +11,27 @@ import path from "node:path";
 export class Planner {
   private readonly sessions = new Map<string, RoutingSession>();
   private manager = new PlanManager();
+  private readonly recoveries = new Map<string, Recovery>();
+
+  constructor(private readonly store?: TaskStore, private readonly owner = "cli") {}
+
+  restore(id: string) {
+    if (!this.store) throw new Error("Task storage unavailable");
+    const recovery = this.store.recover(this.owner,id);
+    const data = recovery.data;
+    const plan: Plan = {
+      id, goal:data.goal, status:"pending", createdAt:new Date(data.created), updatedAt:new Date(),
+      steps:data.steps.map(step=>({
+        id:step.id, description:step.description, dependencies:step.dependencies,
+        status:step.status === "completed" ? "completed" : "pending",
+        ...(step.result !== undefined && {result:step.result}),
+      })),
+    };
+    if (data.steps.some(s=>s.status==="failed" || s.status==="skipped")) throw new Error("Plan has failed steps");
+    this.manager.restore(plan);
+    this.recoveries.set(id,recovery);
+    return {plan, workspace:data.workspace};
+  }
 
   async createPlan(goal: string, routing = new RoutingSession(modelGateway())): Promise<Plan> {
     const { generatePlan } = await import("./plan-generator.js");
@@ -55,17 +77,39 @@ export class Planner {
     const { TaskRun } = await import("../agent/agent.js");
     const routing = this.sessions.get(planId) ?? options.routing ?? new RoutingSession(modelGateway());
     if (plan.status !== "pending") throw new Error("Plan is already handled");
+    const recovery = this.recoveries.get(planId);
+    const saved = recovery?.data;
+    const remaining = saved ? saved.deadline - Date.now() : undefined;
+    if (remaining !== undefined && remaining <= 0) throw new Error("Task deadline reached");
     const task = new TaskRun(plan.goal, path.resolve(workspacePath),
-      approvalHandler ?? approveCLI, { ...options, routing }, planId);
+      approvalHandler ?? approveCLI, { ...options, routing, ...(saved && {
+        timeoutMs:Math.min(options.timeoutMs ?? Infinity,remaining!),
+        maxTurns:Math.min(options.maxTurns ?? Infinity,saved.maxTurns),
+        maxTools:Math.min(options.maxTools ?? Infinity,saved.maxTools),
+        readOnly:saved.readOnly || !!options.readOnly,
+      }) }, planId);
+    if (saved) task.restore(saved);
+    task.signal.throwIfAborted();
+    const save = this.store?.journal(this.owner,plan,task,recovery);
+    if (save) {
+      task.tracker.onChange = task.onChange = routing.onChange = save;
+      task.signal.addEventListener("abort", recordCancellation, {once:true});
+    }
+    function recordCancellation() {
+      try { save?.(); }
+      catch { console.error("Task cancellation could not be saved. Check local storage before recovery."); }
+    }
     task.totalSteps = plan.steps.length;
     routing.onPaused = paused => {
       plan.actions = task.tracker.getActions();
       this.manager.updatePlanStatus(planId, paused ? "paused" : "in_progress");
+      save?.();
     };
     plan.routingHistory = routing.history;
     return this.executePlan(planId, async (step, completed) => {
       try {
         task.stepNumber = completed.length + 1;
+        task.tracker.stepId = step.id;
         const result = await executePlannerStep(step, plan.goal, completed,
           task.approve, workspacePath, task, plan.steps.filter(s => s.status === "pending"));
         if (completed.length + 1 === plan.steps.length) task.verify(plan.goal);
@@ -73,11 +117,15 @@ export class Planner {
       } finally {
         plan.actions = task.tracker.getActions();
       }
-    }, options.signal).finally(() => {
-      delete routing.onPaused;
-    }).then(result => {
+    }, options.signal, save).then(result => {
+      plan.actions = task.tracker.getActions();
+      save?.();
       routing.finished(result.status === "completed");
       return result;
+    }).finally(() => {
+      if (save) task.signal.removeEventListener("abort", recordCancellation);
+      delete routing.onPaused;
+      delete routing.onChange;
     });
   }
 
@@ -85,6 +133,7 @@ export class Planner {
     planId: string,
     executeStep: (step: PlanStep, completedSteps: PlanStep[]) => Promise<string>,
     signal?: AbortSignal,
+    save?: () => void,
   ): Promise<Plan> {
     const initialPlan = this.manager.getPlan(planId);
 
@@ -140,6 +189,7 @@ export class Planner {
             "completed",
             result,
           );
+          save?.();
         } catch (error) {
           const message =
             error instanceof Error ? redact(error.message) : "Execution failed";

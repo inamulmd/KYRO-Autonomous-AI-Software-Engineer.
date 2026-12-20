@@ -1,10 +1,11 @@
+import { TaskStore } from "./task-store.js";
 import { redact } from "../ai/providers.js";
 import { writePauseRecord } from "../ai/checkpoint.js";
 import { modelGateway, RoutingSession } from "../ai/model-gateway.js";
 import { formatEvent, modelCommand, isRoutingCommand } from "../ai/model-commands.js";
 import { confirm, intro, isCancel, outro, text } from "@clack/prompts";
 import { askAI, type Message } from "../ai/chat.js";
-import { TaskRun, limited } from "./agent/agent.js";
+import { limited } from "./agent/agent.js";
 import { approveCLI } from "./planner/agent-step-executor.js";
 import { Planner } from "./planner/planner.js";
 
@@ -40,12 +41,50 @@ function cliSession() {
 }
 
 export async function startCLI() {
+  const store = new TaskStore();
+  try {
+    await runCLI(store);
+  } finally {
+    store.close();
+  }
+}
+
+async function runCLI(store: TaskStore) {
   intro("KYRO CLI");
+  for (const task of store.list("cli")) {
+    if (task.status === "interrupted" || task.status === "needs_review") {
+      console.log(task.id, task.status, task.goal.slice(0,90));
+    }
+  }
 
   let mode;
   for (;;) {
-    mode = await text({ message: "Choose chat, agent, planner, /providers or /model help", placeholder: "planner" });
+    mode = await text({ message: "Choose chat, agent, planner, /tasks, /resume ID, /cancel ID or /providers", placeholder: "planner" });
     if (typeof mode !== "string") return;
+    const [command, id] = mode.trim().split(/\s+/);
+    if (command && ["/tasks","/task","/cancel","/resume"].includes(command)) {
+      try {
+        if (command === "/tasks" || command === "/task") console.log(store.summary("cli",id));
+        else if (!id) console.log("Provide a task ID from /tasks");
+        else if (command === "/cancel") {
+          store.cancel("cli",id);
+          console.log("Task cancelled.");
+        } else {
+          const planner = new Planner(store);
+          const {workspace} = planner.restore(id);
+          console.log(store.summary("cli",id));
+          if (await confirm({message:"Resume this task in its original workspace?"}) !== true) continue;
+          const result = await withCancellation(signal =>
+            planner.runPlan(id,approveCLI,workspace,{signal,routing:cliSession()}));
+          console.log(store.summary("cli",id));
+          for (const step of result.steps) console.log(step.error ?? step.result ?? step.status);
+          return;
+        }
+      } catch (error) {
+        console.error(error instanceof Error ? redact(error.message) : "Task unavailable");
+      }
+      continue;
+    }
     if (!isRoutingCommand(mode)) break;
     console.log(await modelCommand(mode));
   }
@@ -61,7 +100,7 @@ export async function startCLI() {
       return;
     }
 
-    const planner = new Planner();
+    const planner = new Planner(store);
 
     try {
       const plan = await planner.createPlan(goal.trim(), cliSession());
@@ -85,6 +124,7 @@ export async function startCLI() {
         return;
       }
 
+      console.log("Task", plan.id);
       const completedPlan = await withCancellation(signal =>
         planner.runPlan(plan.id, approveCLI, process.cwd(), { signal }));
 
@@ -118,17 +158,14 @@ export async function startCLI() {
 
     if (typeof prompt !== "string" || !prompt.trim()) return;
     try {
-      const routing = cliSession();
-      const result = await withCancellation(signal =>
-        new TaskRun(prompt, process.cwd(), approveCLI, { signal, routing }).step(prompt, prompt))
-        .then(text => {
-          routing.finished(true);
-          return text;
-        }, error => {
-          routing.finished(false);
-          throw error;
-        });
-      console.log(result);
+      const planner = new Planner(store);
+      const plan = planner.createPlanFromSteps(prompt,[{id:"agent",description:prompt,dependencies:[]}]);
+      console.log("Task",plan.id);
+      const result = await withCancellation(signal => planner.runPlan(
+        plan.id,approveCLI,process.cwd(),{signal,routing:cliSession()}));
+      const step = result.steps[0]!;
+      if (result.status !== "completed") throw new Error(step.error ?? result.status);
+      console.log(step.result);
       outro("Agent session finished.");
     } catch (error) {
       outro(error instanceof Error ? redact(error.message) : "Agent failed");

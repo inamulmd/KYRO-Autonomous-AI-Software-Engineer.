@@ -1,6 +1,6 @@
 # KYRO engineering progress
 
-The latest milestone is [Phase 1C](#phase-1c--cross-provider-failover).
+The latest milestone is [Phase 2](#phase-2--persistent-tasks-and-recovery). Phases 1B and 1C were pushed together as [1ba7296](https://github.com/inamulmd/KYRO-Autonomous-AI-Software-Engineer./commit/1ba72961e7d9b8c904ed9861c11d9af27acb1974). The GitHub main branch hash matched the local commit.
 
 ## Milestone and objective
 
@@ -165,3 +165,48 @@ Pause records contain paths and execution metadata. The running process retains 
 Estimated implementation and review effort is several developer days. Phases 1B and 1C share one routing implementation. Suggested commit for this milestone is `feat: add workspace-aware cross-provider failover to KYRO`.
 
 The next step is Phase 2. Persist task and step state with a versioned action journal, then test process interruption between an approved operation and evidence recording.
+
+## Phase 2 | Persistent tasks and recovery
+
+**Status** | VERIFIED against the offline Windows recovery fixtures on 21 December 2026.
+
+### Objective, problem and value
+
+A terminated process previously lost its executable state. A retry could repeat work or use a stale approval. KYRO now records an approved task and each action transition, then reconstructs the remaining work on explicit resume. A shell command with an unknown outcome blocks recovery.
+
+### Architecture and implementation
+
+The installed Node 22.14 runtime includes SQLite. Its synchronous API lets KYRO commit a small snapshot before an external effect starts without introducing a server or a dependency. One SQLite statement replaces a versioned task record under full synchronization. A revision check prevents an outdated reader from claiming a task after another process has resumed or cancelled it. The original PID distinguishes live owners from interrupted tasks. The database is local to one machine.
+
+| Files | Responsibility |
+|---|---|
+| `modes/task-store.ts`, `.gitignore` | SQLite schema, owner-scoped history, validated snapshots, interruption detection, revision checks, cancellation and local state exclusion |
+| `modes/agent/action-tracker.ts`, `modes/agent/types.ts`, `modes/agent/tool-executor.ts`, `modes/agent/agent.ts` | Action lifecycle checkpoints, file and operation fingerprints, restored evidence, approval expiry and duplicate checks |
+| `ai/model-gateway.ts` | Persist request and token counts, preserve provider eligibility restrictions and restore cooldowns |
+| `modes/planner/plan-manager.ts`, `modes/planner/planner.ts` | Recreate plans, skip completed steps, retain limits and coordinate checkpoints |
+| `modes/cli.ts`, `modes/telegram.ts` | Task commands, original owner and chat binding, CLI Agent as a one-step plan, cancellation and restart recovery |
+| `modes/crash-fixture.ts`, `modes/test-recovery.ts`, `modes/test-telegram.ts`, `package.json` | Child process interruption, replay checks, isolated SQLite and Telegram fixtures, test registration |
+| `README.md`, `docs/PROGRESS.md` | Recovery instructions and acceptance evidence |
+
+The original plan, step results, action metadata, counters and deadlines are retained. Raw tool payloads are excluded. On restart the runtime rebuilds a concise execution context, verifies the current workspace and compares file bytes with stored SHA-256 digests. A matching in-flight file result can be reconciled without rewriting it. Approvals for unstarted actions expire. Identical verified actions stay blocked even with new model call IDs.
+
+### Verification and acceptance
+
+`npm.cmd run typecheck` passed. `npm.cmd test` passed 70 tests with no failures, skips or cancellations. The suite used mocked model responses, temporary SQLite databases, local child processes and real file and shell effects in temporary directories.
+
+| Criterion | Result | Evidence |
+|---|---|---|
+| Phase 2 restart acceptance and Phase 1B case 17 | PASS | A child exited during the second step. A new runtime reopened the task, preserved the first step, retained the original budgets and wrote only the remaining file. The shell append produced exactly one line. |
+| History, session, plan, action and approval persistence | PASS | Reopened records retained original IDs, goal, steps, counters, approvals and verification evidence. Telegram history was isolated by owner and chat. |
+| Interrupted writes and stale approvals | PASS | A child exited after file creation before the evidence update. Matching bytes passed verification. Unused approvals expired and a fresh refusal left the workspace unchanged. |
+| Unknown shell result and duplicate command | PASS | A child exited after a shell effect before the evidence update. Recovery was blocked. A separate test rejected an identical completed command under a new call ID. |
+| Drift, cancellation and stale claim | PASS | A changed file blocked inference. A cancelled record rejected a competing stale resume. |
+| Provider pause | PASS | A simulated 429 survived process exit. The restored session retained the reset time, issued no early request and persisted owner cancellation. |
+
+### Risks, effort and next step
+
+Power loss, disk failure, live provider traffic and live Telegram delivery are **NOT TESTED**. The SQLite API emits an experimental warning on this runtime. Plaintext goals and summaries can contain private data. PID reuse can conservatively delay recovery. Shell reconciliation requires inspection when completion evidence is missing. Exact fingerprints cannot detect every semantically equivalent command. The original deadline can expire while KYRO is offline. Task sessions are recoverable from execution onward. Chat transcripts and unapproved plan drafts are outside this checkpoint.
+
+Estimated implementation and review effort is several developer days. Phase 2 is local. Suggested commit is `feat: persist KYRO tasks and reconcile interrupted execution with SQLite`.
+
+The next roadmap item is Phase 3, project creation. Start with destination validation and protection for existing directories.

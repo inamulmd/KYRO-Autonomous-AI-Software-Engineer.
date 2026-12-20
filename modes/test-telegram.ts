@@ -1,3 +1,4 @@
+import { TaskStore } from "./task-store.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Telegraf, Telegram } from "telegraf";
@@ -53,7 +54,10 @@ test("overlapping plan callbacks start once and acknowledge each press once", {t
     runs++;
     return runPlan.call(this,id,approve,workspace,{...options,infer});
   });
-  await startTelegramBot();
+  const state = fs.mkdtempSync(path.join(tmpdir(),"kyro-bot-db-"));
+  const store = new TaskStore(state);
+  t.after(()=>{ store.close(); fs.rmSync(state,{recursive:true,force:true}); });
+  await startTelegramBot(store);
   const from = {id:42, first_name:"Owner", is_bot:false};
   const chat = {id:23, type:"private" as const, first_name:"Owner"};
   const message = {from, chat, message_id:1, date:1, text:"/plan offline\nworkspace: " + root,
@@ -76,6 +80,8 @@ test("overlapping plan callbacks start once and acknowledge each press once", {t
   await Promise.all([pressAction(6),pressAction(7)]);
   await finished;
   assert.equal(acknowledgements,6);
+  assert.equal(store.inspect("telegram:42:23",planId).status,"completed");
+  assert.equal(store.list("telegram:42:99").length,0);
   const cliRoot = fs.mkdtempSync(path.join(tmpdir(),"kyro-direct-"));
   t.after(() => fs.rmSync(cliRoot, {recursive:true,force:true}));
   await new TaskRun(goal,cliRoot,async () => true,{infer}).step(goal,goal);

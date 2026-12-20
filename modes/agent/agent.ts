@@ -1,3 +1,4 @@
+import type { SavedTask } from "../task-store.js";
 import { redact } from "../../ai/providers.js";
 import { RoutingSession, modelGateway, type Attempt, type Purpose } from "../../ai/model-gateway.js";
 import { limited } from "../../ai/timeout.js";
@@ -7,7 +8,7 @@ export { limited } from "../../ai/timeout.js";
 import { streamText, type ModelMessage, type ToolSet } from "ai";
 import { createAgentTools } from "./agent-tools.js";
 import { ToolExecutor } from "./tool-executor.js";
-import { ActionTracker } from "./action-tracker.js";
+import { ActionTracker, actionDigest, contentDigest } from "./action-tracker.js";
 import { defaultAgentConfig, type ActionLog } from "./types.js";
 import { randomUUID } from "node:crypto";
 
@@ -79,6 +80,9 @@ function requiresChange(requirement: string) {
 
 export class TaskRun {
   readonly tracker: ActionTracker;
+  readonly workspace: string;
+  readonly deadline: number;
+  onChange?: () => void;
   readonly routing: RoutingSession;
   readonly executor: ToolExecutor;
   readonly signal: AbortSignal;
@@ -91,20 +95,65 @@ export class TaskRun {
 
   constructor(readonly goal: string, workspace: string, readonly approve: Approval,
     readonly options: RunOptions = {}, readonly id: string = randomUUID()) {
+    this.deadline = Date.now() + (options.timeoutMs ?? 900_000);
     const deadline = AbortSignal.timeout(options.timeoutMs ?? 900_000);
     this.signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
     this.routing = options.routing ?? new RoutingSession(modelGateway());
     this.routing.bindWorkspace(workspace);
     const config = defaultAgentConfig(workspace);
+    this.workspace = config.codebasePath;
     this.tracker = new ActionTracker(id, config.codebasePath);
     this.executor = new ToolExecutor(this.tracker, config);
+  }
+
+  counters() {
+    return {turns:this.turns, tools:this.toolCount, maxTurns:this.options.maxTurns ?? 40, maxTools:this.options.maxTools ?? 80};
+  }
+
+  restore(saved: SavedTask) {
+    if (saved.id !== this.id || saved.identity !== this.routing.workspace) throw new Error("Task identity changed");
+    this.signal.throwIfAborted();
+    this.turns = saved.turns;
+    this.toolCount = saved.tools;
+    const session = this.routing;
+    session.requests = saved.requests;
+    session.reportedTokens = saved.tokens;
+    session.requestLimit = Math.min(session.requestLimit,saved.requestLimit);
+    session.tokenLimit = Math.min(session.tokenLimit,saved.tokenLimit);
+    session.localLocked ||= saved.localLocked;
+    session.permittedProviders = saved.providers;
+    session.restoreCooldowns(saved.cooldowns);
+    session.active = saved.active;
+    session.history.push(...saved.history.map(e=>({...e}) as typeof session.history[number]));
+    for (const a of saved.actions) {
+      // A prior approval can never authorize the next process to start an operation.
+      if (["pending","approved","expired","cancelled"].includes(a.status)) continue;
+      if (a.status !== "executed" && a.status !== "running") throw new Error("Task has an unsuccessful operation");
+      if (a.type !== "code_analysis" && !a.userApproved) throw new Error("Missing approval evidence");
+      if (a.type === "tool_execute" && (a.status !== "executed" || a.evidence !== "Exit code 0")) {
+        throw new Error("Shell outcome unknown. Review required.");
+      }
+      if (["file_create","file_modify"].includes(a.type) && !a.contentHash) throw new Error("Missing file evidence");
+      const action: ActionLog = {
+        taskId:this.id, workspace:this.workspace, id:a.id, stepId:a.stepId,
+        timestamp:new Date(a.timestamp), type:a.type, path:a.path, status:"executed",
+        details:a.toolCallId ? {toolCallId:a.toolCallId} : {}, effectHash:a.effectHash,
+        ...(a.contentHash && {contentHash:a.contentHash}), ...(a.evidence && {evidence:a.evidence}),
+        ...(a.userApproved !== undefined && {userApproved:a.userApproved}),
+      };
+      if (a.status === "running") action.evidence = this.executor.verify(action);
+      if (a.toolCallId) this.callIds.add(a.toolCallId);
+      if (a.type !== "code_analysis") this.effects.add(a.effectHash);
+      this.tracker.restore(action);
+    }
+    this.verifyFiles(this.tracker.getActions());
   }
 
   private async applyPending() {
     const pending = this.tracker.getPendingMutations();
     if (!pending.length) return;
     const { options, signal, tracker } = this;
-    const keys = pending.map(a => JSON.stringify([a.type, a.path, a.details.command, a.details.after]));
+    const keys = pending.map(actionDigest);
     const readOnly = options.readOnly || /\bread[- ]only\b/i.test(this.goal);
     const forbidden = /\b(?:do not|don't|never|without)\b[^.\n]*(?:modif|creat|writ|delet|edit|chang)\w*[^.\n]*\bfiles?\b/i.test(this.goal);
     const allowedName = this.goal.match(/\bfile (?:named|called) ["']?([\w.-]+)/i)?.[1]?.replace(/[.]$/, "");
@@ -136,9 +185,12 @@ export class TaskRun {
       ([name, { description, inputSchema }]) => [name, { description, inputSchema }]
     ));
     const messages: ModelMessage[] = [{role: "user", content: prompt}];
-    const start = tracker.getActions().length;
+    const existing = tracker.getActions();
+    const first = tracker.stepId ? existing.findIndex(a=>a.stepId===tracker.stepId) : -1;
+    const start = first < 0 ? existing.length : first;
     try {
       while (++this.turns <= (options.maxTurns ?? 40)) {
+        this.onChange?.();
         const turn = options.infer
           ? await limited(signal, options.providerMs ?? 60_000, "Provider",
               current => options.infer!(messages, tools, current))
@@ -258,7 +310,7 @@ export class TaskRun {
         (verb === "write" && action?.type === "file_create");
       if (!matches) throw new Error("Missing verified " + verb + " for " + target);
       const exact = positive.match(/\b(?:containing|with content)\s+exactly:?\s*"([^"]*)"/i);
-      if (exact && action?.details.after !== exact[1]) throw new Error("Requested contents differ");
+      if (exact && (action?.contentHash ? action.contentHash !== contentDigest(exact[1]!) : action?.details.after !== exact[1])) throw new Error("Requested contents differ");
     }
     if (/^\s*(?:run|execute)\b/i.test(positive) && !mutations.some(a => a.type === "tool_execute")) {
       throw new Error("Missing successful shell result");

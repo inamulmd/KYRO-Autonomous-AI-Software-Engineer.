@@ -6,6 +6,7 @@ A local TypeScript AI coding assistant with CLI and Telegram interfaces. It supp
 
 ## Features
 
+- **Task recovery** saves Agent and Planner progress locally and lets you review interrupted tasks before resuming.
 - **CLI modes:** chat, agent, and planner.
 - **Planner:** generates a multi-step plan from a natural-language goal and tracks step dependencies and status.
 - **Agent tools:** inspect files and directories and stage file/folder changes.
@@ -164,7 +165,27 @@ npx tsx index.ts wakeup
 
 **When paused**, keep the process open. After the reported cooldown, use `/resume` in the CLI or `/resume <plan ID>` in Telegram. This retries the waiting model turn, preserving the action history and remaining limits. The task deadline continues during a pause. Use `/cancel` or `/cancel <plan ID>` to end the wait. If Telegram plan generation itself fails, retry `/plan` when eligible. No actions have started at that point.
 
-Set `autoResume: true` to let a waiting call retry after a known reset or estimated cooldown within 15 minutes and the existing deadline. KYRO rechecks file evidence before continuing. Otherwise it waits for an operator. During execution the CLI and Telegram save pause records under `$HOME\.kyro\checkpoints`. These contain paths, action statuses, evidence, routing history and counters. Treat them as private. They support review only. Restarting the process loses the live conversation and approval state.
+Set `autoResume: true` to let a waiting call retry after a known reset or estimated cooldown within 15 minutes and the existing deadline. KYRO rechecks file evidence before continuing. Otherwise it waits for an operator. During execution the CLI and Telegram save pause records under `$HOME\.kyro\checkpoints`. These JSON files support review only. SQLite holds the recovery state.
+
+### Recover a task after a restart
+
+When a CLI Agent task or an approved CLI or Telegram plan starts execution, KYRO saves a task ID and its progress in `$HOME\.kyro\tasks.sqlite`. Node 22.14 may print an experimental SQLite warning. No database server is required.
+
+Use the CLI mode prompt or the original owner and chat in Telegram. Each interface shows its own tasks.
+
+| Command | Action |
+|---|---|
+| `/tasks` | List the 20 most recently updated tasks and their IDs |
+| `/task ID` | Review the goal, workspace, steps, counters, approvals and action outcomes |
+| `/resume ID` | Request recovery of an interrupted task in its original workspace |
+| `/cancel ID` | Close an interrupted task permanently. In Telegram this can also stop a live plan. |
+
+1. Run `npx tsx index.ts wakeup` again. Choose the interface you used for the task.
+2. Run `/tasks`, then `/task ID` with the saved ID. Check the workspace, especially shell effects.
+3. For an `interrupted` task, use `/resume ID`. CLI asks for confirmation. KYRO checks previous file results, skips completed steps and gives the next model a summary of verified work. Every new mutation needs fresh approval. The original time limit continues while the app is closed.
+4. If you see `needs_review`, a shell command might have run. KYRO blocks resume. Inspect its effects and any processes still running, then cancel the record and start a new task for the remaining work. A changed or missing verified file also blocks recovery. Cancellation does not undo changes.
+
+Keep the local database and pause records private. The database stores goals, plan text, step results, file paths, approval metadata, fingerprints and routing history in plaintext. The action records omit raw file contents, shell commands and output. Goals or results can still include sensitive project text. Chat conversations and proposals awaiting initial plan approval do not survive a restart.
 
 ## Development checks
 
@@ -191,7 +212,7 @@ Each run defaults to 40 model turns, 80 tool calls and 15 minutes across steps. 
 - Natural-language restrictions such as “do not modify files” are not a complete security policy. Keep reviewing requested actions and avoid giving the Agent access to sensitive directories.
 - Shell commands execute on the local host with the permissions of the user running KYRO. Approval is not the same as sandboxing.
 - Telegram is intended for a trusted, configured owner in this version. Do not expose this bot as a shared multi-user coding service without adding user/workspace isolation, stronger policy enforcement, and operational safeguards.
-- Task state is in memory. After a crash or interrupted shell operation, inspect the workspace before retrying. A child process may have performed work before cancellation.
+- Recovery detects identical recorded operations. Equivalent shell commands written differently still require careful human review. Long interruptions can exceed the task deadline.
 - KYRO checks recorded operations and some explicit file targets. Complex goals still require independent build, test or application checks.
 
 ## Security notes

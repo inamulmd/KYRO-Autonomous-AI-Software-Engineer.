@@ -1,3 +1,4 @@
+import { contentDigest } from "./action-tracker.js";
 import { redact } from "../../ai/providers.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -480,6 +481,11 @@ searchFiles(
     if (action.type === "folder_create") {
       if (!fs.statSync(file).isDirectory()) throw new Error("Expected a directory");
       return "Verified directory";
+    }
+    if (action.contentHash) {
+      const actual = fs.readFileSync(file);
+      if (contentDigest(actual) !== action.contentHash) throw new Error("File verification failed");
+      return "Verified " + actual.length + " bytes";
     }
     const bytes = Buffer.from(action.details.after!);
     if (fs.statSync(file).size !== bytes.length || !fs.readFileSync(file).equals(bytes)) {

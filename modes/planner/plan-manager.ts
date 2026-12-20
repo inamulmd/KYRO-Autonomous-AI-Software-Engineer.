@@ -28,6 +28,11 @@ export class PlanManager {
     return plan;
   }
 
+  restore(plan: Plan) {
+    if (this.plans.has(plan.id)) throw new Error("Plan already loaded");
+    this.plans.set(plan.id, plan);
+  }
+
   getPlan(planId: string): Plan | undefined {
     return this.plans.get(planId);
   }

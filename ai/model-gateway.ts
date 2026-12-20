@@ -61,13 +61,45 @@ export class RoutingSession {
     return this.identity!;
   }
 
+  onChange?: () => void;
+  permittedProviders?: readonly string[];
+  requestLimit: number;
+  tokenLimit: number;
   requests = 0;
   active = "";
   preferred = "";
   preferredFor?: Purpose;
   reportedTokens = 0;
   lastFailure = "";
-  constructor(readonly gateway: ModelGateway, readonly hooks: RoutingHooks = {}) {}
+  constructor(readonly gateway: ModelGateway, readonly hooks: RoutingHooks = {}) {
+    this.requestLimit = gateway.config.maxRequests;
+    this.tokenLimit = gateway.config.maxReportedTokens;
+  }
+
+  cooldowns() {
+    const gateway = this.gateway;
+    const now = gateway.now();
+    const providers: [string,number][] = [];
+    const models: [string,number][] = [];
+    for (const [id,quota] of gateway.quotas) {
+      const until = Math.max(gateway.providers.get(id) ?? 0,quotaReset(quota,now));
+      if (until > now) providers.push([id,until]);
+    }
+    for (const [id,health] of gateway.health) {
+      if (health.cooldownUntil > now) models.push([id,health.cooldownUntil]);
+    }
+    return {providers,models};
+  }
+
+  restoreCooldowns(saved: ReturnType<RoutingSession["cooldowns"]>) {
+    for (const [id,until] of saved.providers) {
+      if (registry.has(id)) this.gateway.providers.set(id,Math.max(until,this.gateway.providers.get(id) ?? 0));
+    }
+    for (const [id,until] of saved.models) {
+      const health = this.gateway.health.get(id);
+      if (health) health.cooldownUntil = Math.max(until,health.cooldownUntil);
+    }
+  }
 
   finished(verified: boolean) {
     const h = this.gateway.health.get(this.active);
@@ -276,11 +308,12 @@ export class ModelGateway {
     let reason = session.lastFailure || "no compatible free model";
     for (;;) {
       req.signal.throwIfAborted();
-      if (session.requests >= this.config.maxRequests) throw new Error("Model request budget exhausted");
-      if (session.reportedTokens >= this.config.maxReportedTokens) throw new Error("Reported token budget exhausted");
+      if (session.requests >= Math.min(session.requestLimit, this.config.maxRequests)) throw new Error("Model request budget exhausted");
+      if (session.reportedTokens >= Math.min(session.tokenLimit, this.config.maxReportedTokens)) throw new Error("Reported token budget exhausted");
       const workspace = session.workspace;
       const last = this.config.models.find(m => m.id === session.active)?.provider;
       const candidates = this.config.models.filter(m => this.eligible(m,workspace) &&
+        (!session.permittedProviders || session.permittedProviders.includes(m.provider)) &&
         (!session.localLocked || m.provider === "ollama") && supportsLocal(m, req.purpose) &&
         (this.config.autoProviderSwitch || !last || last === m.provider) &&
         (this.config.autoModelSwitch || last !== m.provider || session.active === m.id) &&
@@ -318,9 +351,11 @@ export class ModelGateway {
         if (planning) h.plans++;
         else h.toolTurns++;
         session.requests++;
+        session.onChange?.();
         const usage: Attempt["usage"] = counts => {
           if (counts.inputTokens == null && counts.outputTokens == null) return;
           session.reportedTokens += (counts.inputTokens ?? 0) + (counts.outputTokens ?? 0);
+          session.onChange?.();
           h.usageReports++;
           h.inputTokens += counts.inputTokens ?? 0;
           h.outputTokens += counts.outputTokens ?? 0;
@@ -358,6 +393,7 @@ export class ModelGateway {
               candidates.some(m=>m.provider !== model.provider)) {
             this.providers.set(model.provider,Math.max(this.providers.get(model.provider) ?? 0,h.cooldownUntil));
           }
+          session.onChange?.();
           if (this.discoverOnFailure && !this.discovered && !this.manual && model.provider === "openrouter" &&
               this.config.models.length === 1 && (this.providers.get(model.provider) ?? 0) <= this.now() &&
               ["rate-limit","overload","timeout","unsupported","unavailable","context"].includes(reason)) {

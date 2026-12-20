@@ -1,5 +1,5 @@
 import { redact } from "../../ai/providers.js";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { ActionLog, ActionStatus } from "./types.js";
 import { isMutationType } from "./types.js";
 
@@ -9,7 +9,25 @@ const next: Partial<Record<ActionStatus, ActionStatus[]>> = {
   running: ["executed", "failed", "cancelled"],
 };
 
+export function contentDigest(data: string | Buffer) {
+  return createHash("sha256").update(data).digest("hex");
+}
+
+export function actionDigest(action: ActionLog) {
+  return action.effectHash ?? contentDigest(JSON.stringify([
+    action.type, action.path, action.details.command, action.details.after,
+  ]));
+}
+
 export class ActionTracker {
+  stepId = "";
+  onChange?: () => void;
+
+  restore(action: ActionLog) {
+    if (action.status !== "executed" || this.actions.has(action.id)) throw new Error("Invalid action history");
+    this.actions.set(action.id, Object.freeze({...action, details:Object.freeze({...action.details})}));
+  }
+
   private readonly actions = new Map<string, ActionLog>();
 
   constructor(private readonly taskId: string = randomUUID(), private readonly workspace = process.cwd()) {}
@@ -25,10 +43,11 @@ export class ActionTracker {
       throw new Error("Sensitive action blocked");
     }
     const action = Object.freeze({
-      ...entry, taskId: this.taskId, workspace: this.workspace, id: randomUUID(), timestamp: new Date(),
+      ...entry, stepId:this.stepId, taskId: this.taskId, workspace: this.workspace, id: randomUUID(), timestamp: new Date(),
       details: Object.freeze(details),
     });
     this.actions.set(action.id, action);
+    this.onChange?.();
     return action;
   }
 
@@ -52,6 +71,7 @@ export class ActionTracker {
       userApproved: current.status === "pending" ? status === "approved" : current.userApproved === true,
     });
     this.actions.set(id, action);
+    this.onChange?.();
     return action;
   }
 }

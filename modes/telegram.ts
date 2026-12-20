@@ -1,3 +1,4 @@
+import { TaskStore } from "./task-store.js";
 import { writePauseRecord } from "../ai/checkpoint.js";
 import { redact } from "../ai/providers.js";
 import { RoutingSession, modelGateway } from "../ai/model-gateway.js";
@@ -15,7 +16,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 
 const approvalMs = 300_000;
-const activePlans = new Map<string, {
+interface ActivePlan {
   planner: Planner;
   chatId: number;
   workspacePath: string;
@@ -24,7 +25,9 @@ const activePlans = new Map<string, {
   running: boolean;
   routing: RoutingSession;
   resume?: () => void;
-}>();
+}
+
+const activePlans = new Map<string, ActivePlan>();
 
 const pendingApprovals = new Map<string, {
   chatId: number;
@@ -85,7 +88,7 @@ function requestActionApproval(
   });
 }
 
-export async function startTelegramBot(): Promise<void> {
+export async function startTelegramBot(store = new TaskStore()): Promise<void> {
   const token = env.telegramBotToken;
 
   if (!token) {
@@ -96,6 +99,91 @@ export async function startTelegramBot(): Promise<void> {
 
   const bot = new Telegraf(token);
 
+  function launchPlan(planId:string, entry:ActivePlan, recovering:boolean) {
+    // Run execution without blocking Telegram's callback handler.
+    void (async () => {
+      try {
+        entry.controller.signal.throwIfAborted();
+        if (!recovering) fs.mkdirSync(entry.workspacePath, { recursive: true });
+        entry.routing.hooks.pause = (error, signal) => new Promise(resolve => {
+          const finish = (value: boolean) => {
+            delete entry.resume;
+            signal.removeEventListener("abort", cancel);
+            resolve(value);
+          };
+          const cancel = () => finish(false);
+          entry.resume = () => finish(true);
+          signal.addEventListener("abort", cancel, { once: true });
+          void bot.telegram.sendMessage(entry.chatId,
+            error.message + "\nUse /resume " + planId + " or /cancel " + planId).catch(cancel);
+        });
+        const completedPlan = await entry.planner.runPlan(
+          planId,
+          (actions, signal) => requestActionApproval(bot, entry.chatId, actions, planId, entry.workspacePath, signal),
+          entry.workspacePath,
+          { signal: entry.controller.signal, routing: entry.routing },
+        );
+
+        const summary = completedPlan.steps
+          .map((step) => {
+            const icon =
+              step.status === "completed"
+                ? "✅"
+                : step.status === "failed"
+                  ? "❌"
+                  : "⏭️";
+
+            return `${icon} ${step.id}: ${step.status}\n${step.description}\n${step.error ?? step.result ?? ""}`;
+          })
+          .join("\n\n");
+
+        await bot.telegram.sendMessage(
+          entry.chatId,
+          `Planner finished: ${completedPlan.status}\n\n${redact(summary)}`.slice(
+            0,
+            3900,
+          ),
+        );
+      } catch (error) {
+        try {
+          await bot.telegram.sendMessage(
+            entry.chatId,
+            `Planner execution failed:\n${
+              error instanceof Error ? redact(error.message) : "Execution failed"
+            }`.slice(0, 3900),
+          );
+        } catch (sendError) {
+          console.error("Could not send Planner failure message");
+        }
+      } finally {
+        activePlans.delete(planId);
+      }
+    })().catch((error) => {
+      console.error("Unexpected Planner background error");
+    });
+  }
+
+  function session(chatId:number) {
+    return new RoutingSession(modelGateway(), {
+      save: record => {
+        try { writePauseRecord(record); }
+        catch { console.warn("Could not save local pause record."); }
+      },
+      notify: event => {
+        void bot.telegram.sendMessage(chatId, formatEvent(event)).catch(() => {});
+      },
+    });
+  }
+
+  const owner = (userId:number,chatId:number) => "telegram:"+userId+":"+chatId;
+  bot.command(["tasks","task"],async ctx=>{
+    if (!isOwner(ctx.from.id)) return ctx.reply("Access denied.");
+    try {
+      const summary = store.summary(owner(ctx.from.id,ctx.chat.id),ctx.message.text.split(/\s+/)[1]);
+      for (let i=0;i<summary.length;i+=3900) await ctx.reply(summary.slice(i,i+3900));
+    } catch { await ctx.reply("Task unavailable."); }
+  });
+
   bot.start(async (ctx) => {
     await ctx.reply(
       "Welcome to KYRO!\n\n" +
@@ -103,7 +191,7 @@ export async function startTelegramBot(): Promise<void> {
         "/help - Show commands\n" +
         "/ping - Check the bot\n" +
         "/id - Show your Telegram user ID\n" +
-        "/plan <goal> - Generate and run a plan\n/cancel <plan ID> - Stop a plan\n/resume <plan ID> - Retry paused inference\n/model help - Model settings\n/providers - Provider health",
+        "/plan <goal> - Generate and run a plan\n/cancel <plan ID> - Stop a plan\n/tasks - Saved tasks\n/task <plan ID> - Review task\n/resume <plan ID> - Resume paused or interrupted work\n/model help - Model settings\n/providers - Provider health",
     );
   });
 
@@ -114,7 +202,7 @@ export async function startTelegramBot(): Promise<void> {
         "/help - Show commands\n" +
         "/ping - Check the bot\n" +
         "/id - Show your Telegram user ID\n" +
-        "/plan <goal> - Generate and run a plan\n/cancel <plan ID> - Stop a plan\n/resume <plan ID> - Retry paused inference\n/model help - Model settings\n/providers - Provider health",
+        "/plan <goal> - Generate and run a plan\n/cancel <plan ID> - Stop a plan\n/tasks - Saved tasks\n/task <plan ID> - Review task\n/resume <plan ID> - Resume paused or interrupted work\n/model help - Model settings\n/providers - Provider health",
     );
   });
 
@@ -144,7 +232,22 @@ export async function startTelegramBot(): Promise<void> {
     if (!isOwner(ctx.from.id)) return ctx.reply("Access denied.");
     const id = ctx.message.text.split(/\s+/)[1] ?? "";
     const entry = activePlans.get(id);
-    if (!entry?.resume || entry.chatId !== ctx.chat.id) return ctx.reply("No paused plan with that ID.");
+    if (!entry) {
+      try {
+        const planner = new Planner(store,owner(ctx.from.id,ctx.chat.id));
+        const {workspace} = planner.restore(id);
+        const restored: ActivePlan = {
+          planner, routing:session(ctx.chat.id), workspacePath:workspace, chatId:ctx.chat.id,
+          running:true, expires:Date.now(), controller:new AbortController(),
+        };
+        activePlans.set(id,restored);
+        launchPlan(id,restored,true);
+        return ctx.reply("Checking saved evidence for "+id);
+      } catch (error) {
+        return ctx.reply(error instanceof Error ? redact(error.message) : "Task unavailable.");
+      }
+    }
+    if (!entry.resume || entry.chatId !== ctx.chat.id) return ctx.reply("No paused plan with that ID.");
     entry.resume();
     return ctx.reply("Checking model availability.");
   });
@@ -214,16 +317,8 @@ export async function startTelegramBot(): Promise<void> {
     const statusMessage = await ctx.reply("Generating your plan...");
 
     try {
-      const planner = new Planner();
-      const routing = new RoutingSession(modelGateway(), {
-        save: record => {
-          try { writePauseRecord(record); }
-          catch { console.warn("Could not save local pause record."); }
-        },
-        notify: event => {
-          void bot.telegram.sendMessage(ctx.chat.id, formatEvent(event)).catch(() => {});
-        },
-      });
+      const planner = new Planner(store,owner(ctx.from.id,ctx.chat.id));
+      const routing = session(ctx.chat.id);
       routing.bindWorkspace(workspacePath);
       const plan = await planner.createPlan(goal, routing);
 
@@ -291,7 +386,13 @@ export async function startTelegramBot(): Promise<void> {
     if (!isOwner(ctx.from.id)) return ctx.reply("Access denied.");
     const id = ctx.message.text.split(/\s+/)[1] ?? "";
     const entry = activePlans.get(id);
-    if (!entry || entry.chatId !== ctx.chat.id) return ctx.reply("Use /cancel <plan ID>.");
+    if (!entry) {
+      try {
+        store.cancel(owner(ctx.from.id,ctx.chat.id),id);
+        return ctx.reply("Task cancelled.");
+      } catch { return ctx.reply("No cancellable task with that ID."); }
+    }
+    if (entry.chatId !== ctx.chat.id) return ctx.reply("Use /cancel <plan ID>.");
     entry.controller.abort(new Error("Cancelled by owner"));
     if (!entry.running) activePlans.delete(id);
     return ctx.reply("Cancellation requested.");
@@ -317,67 +418,7 @@ export async function startTelegramBot(): Promise<void> {
     void ctx.answerCbQuery("Plan approved.").catch(() => {});
     void ctx.editMessageText("Running. To stop, use /cancel " + planId).catch(() => {});
 
-    // Run execution without blocking Telegram's callback handler.
-    void (async () => {
-      try {
-        entry.controller.signal.throwIfAborted();
-        fs.mkdirSync(entry.workspacePath, { recursive: true });
-        entry.routing.hooks.pause = (error, signal) => new Promise(resolve => {
-          const finish = (value: boolean) => {
-            delete entry.resume;
-            signal.removeEventListener("abort", cancel);
-            resolve(value);
-          };
-          const cancel = () => finish(false);
-          entry.resume = () => finish(true);
-          signal.addEventListener("abort", cancel, { once: true });
-          void bot.telegram.sendMessage(entry.chatId,
-            error.message + "\nUse /resume " + planId + " or /cancel " + planId).catch(cancel);
-        });
-        const completedPlan = await entry.planner.runPlan(
-          planId,
-          (actions, signal) => requestActionApproval(bot, entry.chatId, actions, planId, entry.workspacePath, signal),
-          entry.workspacePath,
-          { signal: entry.controller.signal, routing: entry.routing },
-        );
-
-        const summary = completedPlan.steps
-          .map((step) => {
-            const icon =
-              step.status === "completed"
-                ? "✅"
-                : step.status === "failed"
-                  ? "❌"
-                  : "⏭️";
-
-            return `${icon} ${step.id}: ${step.status}\n${step.description}\n${step.error ?? step.result ?? ""}`;
-          })
-          .join("\n\n");
-
-        await bot.telegram.sendMessage(
-          entry.chatId,
-          `Planner finished: ${completedPlan.status}\n\n${redact(summary)}`.slice(
-            0,
-            3900,
-          ),
-        );
-      } catch (error) {
-        try {
-          await bot.telegram.sendMessage(
-            entry.chatId,
-            `Planner execution failed:\n${
-              error instanceof Error ? redact(error.message) : "Execution failed"
-            }`.slice(0, 3900),
-          );
-        } catch (sendError) {
-          console.error("Could not send Planner failure message");
-        }
-      } finally {
-        activePlans.delete(planId);
-      }
-    })().catch((error) => {
-      console.error("Unexpected Planner background error");
-    });
+    launchPlan(planId,entry,false);
 
   });
 
