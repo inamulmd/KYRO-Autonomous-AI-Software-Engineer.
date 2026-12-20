@@ -1,3 +1,4 @@
+import { redact } from "../../ai/providers.js";
 import { randomUUID } from "node:crypto";
 import type { ActionLog, ActionStatus } from "./types.js";
 import { isMutationType } from "./types.js";
@@ -17,9 +18,15 @@ export class ActionTracker {
     if (entry.status !== (isMutationType(entry.type) ? "pending" : "executed")) {
       throw new Error("Invalid initial action status");
     }
+    const details = { ...entry.details };
+    if (entry.type === "code_analysis" && details.after) details.after = redact(details.after);
+    // Never request approval for an operation whose exact contents cannot be displayed.
+    if ([entry.path, this.workspace, ...Object.values(details)].some(v => v && redact(v) !== v)) {
+      throw new Error("Sensitive action blocked");
+    }
     const action = Object.freeze({
       ...entry, taskId: this.taskId, workspace: this.workspace, id: randomUUID(), timestamp: new Date(),
-      details: Object.freeze({ ...entry.details }),
+      details: Object.freeze(details),
     });
     this.actions.set(action.id, action);
     return action;

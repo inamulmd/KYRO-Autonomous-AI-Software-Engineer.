@@ -1,3 +1,4 @@
+import { redact } from "../../ai/providers.js";
 import fs from "node:fs";
 import path from "node:path";
 import { homedir } from "node:os";
@@ -462,7 +463,7 @@ searchFiles(
         cwd: this.config.codebasePath, env, signal, timeout,
         windowsHide: true, maxBuffer: 1024 * 1024,
       }, (error, stdout, stderr) => resolve({
-        command, stdout, stderr,
+        command, stdout: redact(stdout), stderr: redact(stderr),
         exitCode: error ? (typeof error.code === "number" ? error.code : null) : 0,
         ...(error && { error: error.killed ? "Shell stopped or timed out" : "Shell command failed" }),
       }));
@@ -527,7 +528,7 @@ searchFiles(
       });
     } catch (error) {
       this.tracker.updateStatus(id, signal.aborted ? "cancelled" : "failed", {
-        error: error instanceof Error ? error.message : "Execution failed",
+        error: error instanceof Error ? redact(error.message) : "Execution failed",
         durationMs: Date.now() - started, ...(shell && { shell }),
       });
       throw error;

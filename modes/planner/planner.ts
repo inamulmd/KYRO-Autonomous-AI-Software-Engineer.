@@ -1,3 +1,5 @@
+import { redact } from "../../ai/providers.js";
+import { RoutingSession, modelGateway } from "../../ai/model-gateway.js";
 import { PlanManager } from "./plan-manager.js";
 import type { Plan, PlanStep } from "./types.js";
 
@@ -6,13 +8,14 @@ import type { Approval, RunOptions } from "../agent/agent.js";
 import path from "node:path";
 
 export class Planner {
+  private readonly sessions = new Map<string, RoutingSession>();
   private manager = new PlanManager();
 
-  async createPlan(goal: string): Promise<Plan> {
+  async createPlan(goal: string, routing = new RoutingSession(modelGateway())): Promise<Plan> {
     const { generatePlan } = await import("./plan-generator.js");
-    const generated = await generatePlan(goal);
+    const generated = await generatePlan(goal, routing);
 
-    return this.manager.createPlan(
+    const plan = this.manager.createPlan(
       goal.trim(),
       generated.steps.map((step) => ({
         id: step.id,
@@ -20,6 +23,9 @@ export class Planner {
         dependencies: step.dependencies,
       })),
     );
+    this.sessions.set(plan.id, routing);
+    plan.routingHistory = routing.history;
+    return plan;
   }
 
   createPlanFromSteps(
@@ -47,18 +53,32 @@ export class Planner {
     if (!plan) throw new Error("Plan not found");
     const { executePlannerStep, approveCLI } = await import("./agent-step-executor.js");
     const { TaskRun } = await import("../agent/agent.js");
+    const routing = this.sessions.get(planId) ?? options.routing ?? new RoutingSession(modelGateway());
+    if (plan.status !== "pending") throw new Error("Plan is already handled");
     const task = new TaskRun(plan.goal, path.resolve(workspacePath),
-      approvalHandler ?? approveCLI, options, planId);
+      approvalHandler ?? approveCLI, { ...options, routing }, planId);
+    task.totalSteps = plan.steps.length;
+    routing.onPaused = paused => {
+      plan.actions = task.tracker.getActions();
+      this.manager.updatePlanStatus(planId, paused ? "paused" : "in_progress");
+    };
+    plan.routingHistory = routing.history;
     return this.executePlan(planId, async (step, completed) => {
       try {
+        task.stepNumber = completed.length + 1;
         const result = await executePlannerStep(step, plan.goal, completed,
-          task.approve, workspacePath, task);
+          task.approve, workspacePath, task, plan.steps.filter(s => s.status === "pending"));
         if (completed.length + 1 === plan.steps.length) task.verify(plan.goal);
         return result;
       } finally {
         plan.actions = task.tracker.getActions();
       }
-    }, options.signal);
+    }, options.signal).finally(() => {
+      delete routing.onPaused;
+    }).then(result => {
+      routing.finished(result.status === "completed");
+      return result;
+    });
   }
 
   async executePlan(
@@ -122,7 +142,7 @@ export class Planner {
           );
         } catch (error) {
           const message =
-            error instanceof Error ? error.message : String(error);
+            error instanceof Error ? redact(error.message) : "Execution failed";
 
           this.manager.updateStepStatus(
             planId,

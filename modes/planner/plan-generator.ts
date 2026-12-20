@@ -1,7 +1,10 @@
+import { redact } from "../../ai/providers.js";
 
 import { generateObject } from "ai";
 import { z } from "zod";
-import { openrouter } from "../../ai/client.js";
+import { resolveModel } from "../../ai/client.js";
+import { RoutingSession, modelGateway } from "../../ai/model-gateway.js";
+import { ModelFailure } from "../../ai/model-errors.js";
 
 const planSchema = z.object({
   title: z.string().describe("Short title for the plan"),
@@ -9,7 +12,7 @@ const planSchema = z.object({
     .array(
       z.object({
         id: z.string().describe("Unique step ID, such as step_1"),
-        description: z.string().describe("One actionable task"),
+        description: z.string().trim().min(1).describe("One actionable task"),
         dependencies: z
           .array(z.string())
           .describe("IDs of prerequisite steps, or an empty array"),
@@ -22,19 +25,14 @@ const planSchema = z.object({
 
 export type GeneratedPlan = z.infer<typeof planSchema>;
 
-export async function generatePlan(goal: string): Promise<GeneratedPlan> {
+export async function generatePlan(goal: string, routing = new RoutingSession(modelGateway())): Promise<GeneratedPlan> {
   const normalizedGoal = goal.trim();
 
   if (!normalizedGoal) {
     throw new Error("The plan goal cannot be empty.");
   }
 
-  const { object } = await generateObject({
-    model: openrouter("openrouter/free"),
-    schema: planSchema,
-    abortSignal: AbortSignal.timeout(60_000),
-    maxRetries: 0,
-    prompt: `
+  const prompt = `
 Create a practical, ordered plan for this goal:
 
 ${normalizedGoal}
@@ -52,10 +50,29 @@ Rules:
 - Every dependency must reference an existing step ID.
 - Do not execute commands or claim any work has been completed while generating the plan.
 - Respect all restrictions in the user's goal.
-`,
+`;
+
+  return routing.request({
+    purpose: "plan", signal: AbortSignal.timeout(60_000),
+    minimumContext: Buffer.byteLength(prompt) + 1024,
+  }, async attempt => {
+    const { model, signal, usage } = attempt;
+    const result = await generateObject({
+      model: await resolveModel(attempt), schema: planSchema, abortSignal: signal,
+      maxRetries: 0, maxOutputTokens: model.maxOutput, prompt,
+    });
+    usage(result.usage);
+    try {
+      const proposal = JSON.stringify(result.object);
+      if (redact(proposal) !== proposal) throw new ModelFailure("invalid-output");
+      return normalizePlan(result.object);
+    } catch {
+      throw new ModelFailure("invalid-output");
+    }
   });
+}
 
-
+function normalizePlan(object: GeneratedPlan): GeneratedPlan {
   const usedIds = new Set<string>();
   const originalToNormalized = new Map<string, string>();
 

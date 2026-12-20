@@ -8,9 +8,11 @@ import { TaskRun, type Approval, type RunOptions, type Infer } from "./agent/age
 import { Planner } from "./planner/planner.js";
 
 test("overlapping plan callbacks start once and acknowledge each press once", {timeout: 15_000}, async t => {
-  process.env.OPENROUTER_API_KEY = "offline";
+  delete process.env.KYRO_MODEL_POOL;
+  process.env.DOTENV_CONFIG_PATH = process.platform === "win32" ? "NUL" : "/dev/null";
+  process.env.OPENROUTER_API_KEY = "test-credential-only";
   process.env.TELEGRAM_ALLOWED_USER_ID = "42";
-  process.env.TELEGRAM_BOT_TOKEN = "offline";
+  process.env.TELEGRAM_BOT_TOKEN = "test-telegram-credential";
   const { startTelegramBot } = await import("./telegram.js");
   let bot!: Telegraf;
   let planId = "";
@@ -56,6 +58,8 @@ test("overlapping plan callbacks start once and acknowledge each press once", {t
   const chat = {id:23, type:"private" as const, first_name:"Owner"};
   const message = {from, chat, message_id:1, date:1, text:"/plan offline\nworkspace: " + root,
     entities:[{type:"bot_command" as const, offset:0, length:5}]};
+  await bot.handleUpdate({update_id:0, message:{...message,text:"/plan test-credential-only"}});
+  assert.equal(planId,"","Reject a Telegram goal containing the configured credential");
   await bot.handleUpdate({update_id:1, message});
   const press = (id: number) => bot.handleUpdate({ update_id:id,
     callback_query:{id:String(id), from, message, chat_instance:"test", data:"plan:approve:" + planId} });

@@ -1,7 +1,9 @@
+import type { RouteEvent } from "../../ai/model-gateway.js";
 import type { ActionLog } from "../agent/types.js";
 
 export type PlanStatus =
   | "pending"
+  | "paused"
   | "in_progress"
   | "completed"
   | "failed"
@@ -28,6 +30,7 @@ export interface Plan {
   goal: string;
   status: PlanStatus;
   steps: PlanStep[];
+  routingHistory?: readonly RouteEvent[];
   actions?: readonly ActionLog[];
   createdAt: Date;
   updatedAt: Date;

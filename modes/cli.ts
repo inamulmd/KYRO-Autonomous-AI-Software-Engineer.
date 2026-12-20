@@ -1,3 +1,7 @@
+import { redact } from "../ai/providers.js";
+import { writePauseRecord } from "../ai/checkpoint.js";
+import { modelGateway, RoutingSession } from "../ai/model-gateway.js";
+import { formatEvent, modelCommand, isRoutingCommand } from "../ai/model-commands.js";
 import { confirm, intro, isCancel, outro, text } from "@clack/prompts";
 import { askAI, type Message } from "../ai/chat.js";
 import { TaskRun, limited } from "./agent/agent.js";
@@ -15,13 +19,36 @@ async function withCancellation<T>(run: (signal: AbortSignal) => Promise<T>) {
   }
 }
 
+function cliSession() {
+  return new RoutingSession(modelGateway(), {
+    notify: e => console.log(formatEvent(e)),
+    save: record => {
+      try { console.log("Pause record saved", writePauseRecord(record)); }
+      catch { console.warn("Could not save the local pause record. Keep this process running."); }
+    },
+    pause: async (error, signal) => {
+      console.log(error.message);
+      while (!signal.aborted) {
+        const answer = await text({ message: "Enter /resume, /model help or /cancel", signal });
+        if (typeof answer !== "string" || answer === "/cancel") return false;
+        if (answer === "/resume") return true;
+        if (isRoutingCommand(answer)) console.log(await modelCommand(answer));
+      }
+      return false;
+    },
+  });
+}
+
 export async function startCLI() {
   intro("KYRO CLI");
 
-  const mode = await text({
-    message: "Choose your mode (chat/agent/planner)",
-    placeholder: "planner",
-  });
+  let mode;
+  for (;;) {
+    mode = await text({ message: "Choose chat, agent, planner, /providers or /model help", placeholder: "planner" });
+    if (typeof mode !== "string") return;
+    if (!isRoutingCommand(mode)) break;
+    console.log(await modelCommand(mode));
+  }
 
   if (mode === "planner") {
     const goal = await text({
@@ -37,10 +64,10 @@ export async function startCLI() {
     const planner = new Planner();
 
     try {
-      const plan = await planner.createPlan(goal.trim());
+      const plan = await planner.createPlan(goal.trim(), cliSession());
 
       console.log("\nGenerated plan:");
-      console.log(`Goal: ${plan.goal}`);
+      console.log(`Goal: ${redact(plan.goal)}`);
 
       for (const step of plan.steps) {
         console.log(`\n${step.id}: ${step.description}`);
@@ -68,7 +95,7 @@ export async function startCLI() {
 
         if (step.result) console.log(step.result);
         if (step.error) {
-          console.log(`Error: ${step.error}`);
+          console.log(`Error: ${redact(step.error)}`);
         }
       }
 
@@ -76,7 +103,7 @@ export async function startCLI() {
     } catch (error) {
       console.error(
         "Planner failed:",
-        error instanceof Error ? error.message : String(error),
+        error instanceof Error ? redact(error.message) : "Request failed",
       );
     }
 
@@ -91,17 +118,26 @@ export async function startCLI() {
 
     if (typeof prompt !== "string" || !prompt.trim()) return;
     try {
+      const routing = cliSession();
       const result = await withCancellation(signal =>
-        new TaskRun(prompt, process.cwd(), approveCLI, { signal }).step(prompt, prompt));
+        new TaskRun(prompt, process.cwd(), approveCLI, { signal, routing }).step(prompt, prompt))
+        .then(text => {
+          routing.finished(true);
+          return text;
+        }, error => {
+          routing.finished(false);
+          throw error;
+        });
       console.log(result);
       outro("Agent session finished.");
     } catch (error) {
-      outro(error instanceof Error ? error.message : "Agent failed");
+      outro(error instanceof Error ? redact(error.message) : "Agent failed");
     }
     return;
   }
 
   const messages: Message[] = [];
+  const chat = cliSession();
 
   while (true) {
     const input = await text({
@@ -113,6 +149,10 @@ export async function startCLI() {
       break;
     }
 
+    if (isRoutingCommand(input)) {
+      console.log(await modelCommand(input));
+      continue;
+    }
     if (input.toLowerCase() === "exit") {
       break;
     }
@@ -125,15 +165,7 @@ export async function startCLI() {
     console.log("\nAI:\n");
 
     try {
-      const result = await askAI(messages);
-
-      let response = "";
-      for await (const chunk of result.textStream) {
-        process.stdout.write(chunk);
-        response += chunk;
-      }
-      if (!response) response = await result.text;
-
+      const response = await askAI(messages, chat, line => process.stdout.write(line));
       messages.push({
         role: "assistant",
         content: response,
@@ -141,7 +173,8 @@ export async function startCLI() {
 
       console.log("\n");
     } catch (error) {
-      console.error("\nSomething went wrong:", error);
+      messages.pop();
+      console.error("\nChat failed", error instanceof Error ? redact(error.message) : "Request failed");
     }
   }
 

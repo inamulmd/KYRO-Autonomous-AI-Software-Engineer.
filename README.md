@@ -1,6 +1,6 @@
 # KYRO
 
-A local TypeScript AI coding assistant with CLI and Telegram interfaces. It uses OpenRouter for model access, an Agent with file/shell tools, and a Planner that breaks a goal into dependent steps and executes them with approval for staged changes.
+A local TypeScript AI coding assistant with CLI and Telegram interfaces. It supports OpenRouter, Google Gemini, Groq and local Ollama, an Agent with file/shell tools, and a Planner that breaks a goal into dependent steps and executes them with approval for staged changes.
 
 > **Status:** Early MVP / active development. Core flows have been exercised locally, but this is not a production-hardened or sandboxed code-execution service.
 
@@ -17,7 +17,7 @@ A local TypeScript AI coding assistant with CLI and Telegram interfaces. It uses
 
 - Node.js **22.14 or later** (the project has been exercised with Node 22.14.0).
 - Git.
-- An [OpenRouter API key](https://openrouter.ai/).
+- A key for each cloud provider you choose, or a running local Ollama server with a compatible model.
 - A Telegram bot token from [@BotFather](https://t.me/BotFather) if you want to use Telegram.
 
 ## Installation
@@ -37,12 +37,14 @@ If the repository is private, you need access to it before cloning.
 Create a file named `.env` in the repository root. Do not commit this file or share its contents.
 
 ```dotenv
-OPENROUTER_API_KEY=your_openrouter_api_key
+OPENROUTER_API_KEY=
+GEMINI_API_KEY=
+GROQ_API_KEY=
 TELEGRAM_BOT_TOKEN=your_telegram_bot_token
 TELEGRAM_ALLOWED_USER_ID=your_numeric_telegram_user_id
 ```
 
-- `OPENROUTER_API_KEY` is required when the application starts.
+- Leave unused keys blank. The default pool uses `OPENROUTER_API_KEY`. Gemini and Groq also require explicit workspace and billing settings below. Ollama needs no cloud key.
 - `TELEGRAM_BOT_TOKEN` is required to start Telegram mode.
 - `TELEGRAM_ALLOWED_USER_ID` should be the numeric Telegram user ID allowed to control the bot. Set it before using `/plan`.
 
@@ -113,6 +115,57 @@ When you approve the plan, the application prepares the selected workspace and p
 
 Choose an empty destination folder for a new project. Review every proposed action carefully. Workspace path checks help prevent file tools from escaping the selected workspace, but they do **not** constitute a security sandbox for arbitrary shell commands.
 
+## Model routing for chat, Agent and Planner
+
+KYRO starts in **FREE_ONLY** mode with a USD 0 spending limit. It uses OpenRouter's free router first. With the default configuration, a model-specific rate limit, temporary overload, unsupported capability, timeout or context error can trigger one lookup of the public model catalog. KYRO selects eligible zero-priced `:free` variants for fallback. A shared quota or provider outage moves the next attempt to a compatible authorized provider, if available. Authentication, permission, billing and configuration errors stop it. Chat checks every calculator follow-up against the same routing policy and request budget.
+
+Enter these commands at the CLI mode prompt or in the owner-authorized Telegram chat. Settings apply to the running process. Separate launches use the same environment configuration.
+
+| Command | Effect |
+|---|---|
+| `/providers`, `/provider status`, `/provider health`, `/provider usage` | Show routes, provider health, usage, remaining quota when reported and cooldowns |
+| `/provider history`, `/budget` | Review recent switches, failure reasons and budget |
+| `/provider enable ID`, `/provider disable ID`, `/provider priority ID NUMBER` | Manage the allowed providers. Lower numbers go first. |
+| `/model local`, `/model privacy`, `/provider auto` | Restrict to local models, prefer local models with cloud fallback, or return to configured routing |
+| `/models`, `/model status` | Show last route, policy, eligibility and cooldowns |
+| `/model discover` | Add verified free catalog entries to the current pool |
+| `/model use ID`, `/model auto`, `/model free` | Pin a free model or return to automatic free routing |
+| `/model enable ID`, `/model disable ID` | Change model eligibility |
+| `/model fallback ID1 ID2` | Prioritize the listed models ahead of other eligible models |
+| `/model strategy NAME` | Choose priority, speed, reliable, task, quality, cost or balanced |
+| `/model health`, `/model usage`, `/model history`, `/model budget` | Inspect outcomes, reported tokens, recent routing events and spending policy |
+| `/model reset` | Restore the configured selection and ordering. Existing cooldowns remain in effect. |
+
+For a fixed pool, set `KYRO_MODEL_POOL` to a JSON object in the environment before launch. This PowerShell example keeps automatic catalog discovery off and limits requests to the free alias.
+
+```powershell
+$env:KYRO_MODEL_POOL = '{"strategy":"task","maxAttempts":4,"maxRequests":80,"maxReportedTokens":500000,"concurrency":2,"allowedProviders":["openrouter"],"models":[{"id":"openrouter/free","priority":1,"billing":"free","inputCost":0,"outputCost":0,"tools":true,"structured":true}]}'
+```
+
+For multiple candidates add entries with current IDs from [OpenRouter's model catalog](https://openrouter.ai/docs/api/api-reference/models/list-all-models-and-their-properties). Use only authorized [free variants](https://openrouter.ai/docs/guides/routing/model-variants/free). Set both per-token costs to zero and declare supported features explicitly. Optional fields include `provider`, `enabled`, `context`, `maxOutput`, `reasoning`, `vision`, `timeoutMs`, `cooldownMs`, `quality` from 0 to 1 and `tasks` such as `["debug","review"]`. Lower priority numbers go first. Cost ranking ties at zero. Use unique model IDs across all providers. Do not put credentials in model configuration or Telegram messages.
+
+### Enable additional providers
+
+Copy [the example pool](docs/model-pool.example.json) to a private location outside the repository. Replace the sample paths and model names. Remove any providers you do not intend to use. Check tool support, structured output support and context limits for each model. Only OpenRouter supports automatic catalog discovery. The other adapters use the explicit model list.
+
+```powershell
+$env:KYRO_MODEL_POOL = Get-Content -LiteralPath "$HOME\.kyro\model-pool.json" -Raw
+npx tsx index.ts wakeup
+```
+
+- `openrouter` uses the existing free router. Its default pool permits any workspace unless restricted. The example limits it to one workspace.
+- `gemini` and `groq` use [Google's direct endpoint](https://ai.google.dev/gemini-api/docs/openai) and [Groq's direct endpoint](https://console.groq.com/docs/openai). Each needs its own local key, allowlist entry, exact absolute workspace in `providerOptions` and `unbilled: true`. The example leaves both confirmations **false**. Set each to true only after verifying that the account cannot incur charges for that model. KYRO cannot verify billing settings. A free allowance on a paid account can run out.
+- `ollama` uses the [local API](https://docs.ollama.com/api/openai-compatibility) at `127.0.0.1:11434`. Start the server with [cloud features disabled](https://docs.ollama.com/faq) using `OLLAMA_NO_CLOUD=1`. Choose a small installed quantized model for a 16 GB laptop. KYRO checks local metadata before sending a prompt and rejects models marked as remote. List only tasks the model can handle in `tasks`. The example limits it to chat, inspection, documentation and planning.
+- Set `localOnly: true` to keep all inference local or use `localWorkspaces` for selected directories. KYRO also blocks cloud inference in descendants and in parent workspaces that could read those directories. A conversation or task that uses the local-only lock keeps it until it ends. `privacyFirst: true` allows cloud fallback. For confidential projects use the CLI, since Telegram itself receives submitted goals and approval details.
+- Each enabled cloud destination can receive the prompt, prior tool calls, source excerpts and execution evidence for that workspace. Redaction handles configured keys and common secret patterns. Keep sensitive files out of model-accessible directories.
+- Provider priority defaults to OpenRouter, Gemini, Groq, then Ollama. Compatible models within the active provider come first after a model-specific failure. Set `autoModelSwitch` or `autoProviderSwitch` to false to restrict fallback. The default attempt limit is four per decision. Increase `maxAttempts` if your intended chain is longer (maximum ten). Usage and cooldowns are process-local. Missing quota data is shown as unknown.
+
+### Pause and resume
+
+**When paused**, keep the process open. After the reported cooldown, use `/resume` in the CLI or `/resume <plan ID>` in Telegram. This retries the waiting model turn, preserving the action history and remaining limits. The task deadline continues during a pause. Use `/cancel` or `/cancel <plan ID>` to end the wait. If Telegram plan generation itself fails, retry `/plan` when eligible. No actions have started at that point.
+
+Set `autoResume: true` to let a waiting call retry after a known reset or estimated cooldown within 15 minutes and the existing deadline. KYRO rechecks file evidence before continuing. Otherwise it waits for an operator. During execution the CLI and Telegram save pause records under `$HOME\.kyro\checkpoints`. These contain paths, action statuses, evidence, routing history and counters. Treat them as private. They support review only. Restarting the process loses the live conversation and approval state.
+
 ## Development checks
 
 From PowerShell, run the offline regression suite and strict TypeScript checks.
@@ -126,9 +179,9 @@ These checks need no real provider credentials or Telegram connection. The suite
 
 ## Runtime behavior
 
-Agent mode and Planner steps share one bounded execution loop. Agent replies are displayed after evidence checks. Chat mode still streams. Review every proposed operation. If an action fails, later actions in the batch stop. Earlier changes remain in place. Ctrl+C requests cancellation while a CLI task is running.
+Agent mode and Planner steps share one bounded execution loop. Agent replies are displayed after evidence checks. Chat displays complete lines as they arrive so credentials split across chunks can be redacted. Review every proposed operation. If an action fails, later actions in the batch stop. Earlier changes remain in place. Ctrl+C requests cancellation while a CLI task is running.
 
-Each run defaults to 40 model turns, 80 tool calls and 15 minutes across steps. A provider turn has 60 seconds and a shell command has 30 seconds. Limits are set through `RunOptions` in `modes/agent/agent.ts`. See the [Phase 1A report](docs/PROGRESS.md) for coverage and limitations.
+Each run defaults to 40 model turns, 80 tool calls and 15 minutes across steps. By default a model attempt has 30 seconds, Planner generation has 60 seconds total and a shell command has 30 seconds. Limits are set through `RunOptions` in `modes/agent/agent.ts`. See the [engineering progress report](docs/PROGRESS.md) for coverage and limitations.
 
 ## Known limitations
 

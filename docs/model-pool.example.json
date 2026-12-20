@@ -1,0 +1,85 @@
+{
+  "allowedProviders": [
+    "openrouter",
+    "gemini",
+    "groq",
+    "ollama"
+  ],
+  "autoProviderSwitch": true,
+  "autoModelSwitch": true,
+  "autoResume": false,
+  "localWorkspaces": [
+    "E:/Projects/Private"
+  ],
+  "providerOptions": {
+    "openrouter": {
+      "workspaces": [
+        "E:/Projects/Example"
+      ]
+    },
+    "gemini": {
+      "workspaces": [
+        "E:/Projects/Example"
+      ],
+      "unbilled": false,
+      "concurrency": 1
+    },
+    "groq": {
+      "workspaces": [
+        "E:/Projects/Example"
+      ],
+      "unbilled": false,
+      "concurrency": 1
+    },
+    "ollama": {
+      "concurrency": 1
+    }
+  },
+  "models": [
+    {
+      "provider": "openrouter",
+      "id": "openrouter/free",
+      "billing": "free",
+      "inputCost": 0,
+      "outputCost": 0,
+      "tools": true,
+      "structured": true
+    },
+    {
+      "provider": "gemini",
+      "id": "replace-with-verified-gemini-model",
+      "billing": "free",
+      "inputCost": 0,
+      "outputCost": 0,
+      "tools": true,
+      "structured": true
+    },
+    {
+      "provider": "groq",
+      "id": "replace-with-verified-groq-model",
+      "billing": "free",
+      "inputCost": 0,
+      "outputCost": 0,
+      "tools": true,
+      "structured": true
+    },
+    {
+      "provider": "ollama",
+      "id": "replace-with-installed-local-model",
+      "billing": "free",
+      "inputCost": 0,
+      "outputCost": 0,
+      "tools": true,
+      "structured": true,
+      "tasks": [
+        "chat",
+        "inspect",
+        "docs",
+        "plan"
+      ],
+      "context": 8192,
+      "maxOutput": 1024,
+      "timeoutMs": 90000
+    }
+  ]
+}

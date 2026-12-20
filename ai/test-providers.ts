@@ -1,0 +1,382 @@
+import { writePauseRecord } from "./checkpoint.js";
+import { modelCommand } from "./model-commands.js";
+import test, {type TestContext} from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import {tmpdir} from "node:os";
+import {ModelGateway, RoutingSession, type Request} from "./model-gateway.js";
+import {RoutingPaused, ModelFailure} from "./model-errors.js";
+import {Planner} from "../modes/planner/planner.js";
+import {registry} from "./providers.js";
+import type {PoolInput} from "./model-pool.js";
+
+process.env.DOTENV_CONFIG_PATH = process.platform === "win32" ? "NUL" : "/dev/null";
+process.env.OPENROUTER_API_KEY = "dummy-router-key";
+process.env.GEMINI_API_KEY = "dummy-google-key";
+process.env.GROQ_API_KEY = "dummy-groq-key";
+delete process.env.KYRO_MODEL_POOL;
+
+const request: Request = { purpose:"code", signal: new AbortController().signal };
+function model(provider:string,id:string) {
+  return { provider, id, tools:true, structured:true, tasks:["code","plan","chat"],
+    inputCost:0, outputCost:0, billing:"free" as const, cooldownMs:100 };
+}
+const primary = model("openrouter","vendor/primary:free");
+const secondary = model("openrouter","vendor/secondary:free");
+const gemini = model("gemini","gemini-fixture");
+const groq = model("groq","groq-fixture");
+const local = model("ollama","tiny:1b");
+
+function setup(t:TestContext, options:Partial<PoolInput> = {}) {
+  const root=fs.mkdtempSync(path.join(tmpdir(),"kyro-multi-"));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const cloud={workspaces:[root],unbilled:true};
+  let now=1000;
+  const gateway=new ModelGateway({
+    allowedProviders:["openrouter","gemini","groq","ollama"],
+    providerOptions:{gemini:cloud,groq:cloud},
+    models:[primary,secondary,gemini,groq,local],...options,
+  },{now:()=>now,random:()=>0});
+  const session=new RoutingSession(gateway);
+  session.bindWorkspace(root);
+  return {root,gateway,session,advance:(ms:number)=>{now+=ms;}};
+}
+
+function stream(write=false, incomplete=false) {
+  const chunk = (delta:object, finish_reason:string|null=null) =>
+    "data: "+JSON.stringify({id:"test",model:"stub",object:"chat.completion.chunk",created:1,
+      choices:[{index:0,delta,finish_reason}]})+"\n\n";
+  const tool_calls = [
+    {index:0,id:"write",type:"function",function:{name:"create_file",arguments:JSON.stringify({path:"done.txt",content:"KYRO"})}},
+    {index:1,id:"shell",type:"function",function:{name:"execute_shell",arguments:JSON.stringify({command:"echo once >> count.txt"})}},
+  ];
+  const content = write ? chunk({role:"assistant",tool_calls})+chunk({},incomplete?"length":"tool_calls")
+    : chunk({role:"assistant",content:"Verified."})+chunk({},"stop");
+  return new Response(content+"data: [DONE]\n\n",{headers:{"content-type":"text/event-stream",
+    "x-ratelimit-remaining-requests":"12","x-ratelimit-remaining-tokens":"2000",
+    "x-ratelimit-reset-requests":"2m1.5s","x-ratelimit-reset-tokens":"20s"}});
+}
+
+const failure = (status:number,message:string) =>
+  Response.json({error:{code:status,message}},{status,headers:{"Retry-After":"5"}});
+
+function fixture() {
+  const planner=new Planner();
+  const goal="Create a file named done.txt and verify it";
+  const plan=planner.createPlanFromSteps(goal,[{id:"one",description:goal,dependencies:[]}]);
+  return {planner,plan};
+}
+
+test("01,03-06,12-15,22 independent SDK endpoints retain verified actions and use isolated credentials",async t=>{
+  const {session,root,gateway}=setup(t);
+  const {plan,planner}=fixture();
+  const sent:{url:string;auth:string|null;body:string}[]=[];
+  t.mock.method(globalThis,"fetch",async(url:string,init:RequestInit)=>{
+    sent.push({url,auth:new Headers(init.headers).get("authorization"),body:String(init.body)});
+    if (sent.length===1) return stream(true);
+    if (sent.length===2) return failure(429,"shared account quota exhausted dummy-router-key");
+    if (sent.length===3) return failure(503,"service outage dummy-google-key");
+    return stream();
+  });
+  let approvals=0;
+  const result=await planner.runPlan(plan.id,async actions=>{
+    approvals++;
+    assert.ok(actions.every(a=>a.taskId===plan.id && a.workspace===root && Object.isFrozen(a.details)));
+    return true;
+  },root,{routing:session});
+  assert.equal(result.status,"completed",JSON.stringify([result.steps,session.history]));
+  const providers=["openrouter","openrouter","gemini","groq"];
+  assert.deepEqual(sent.map(s=>s.url),providers.map(p=>registry.get(p)!.endpoint+"/chat/completions"));
+  assert.deepEqual(sent.map(s=>s.auth),providers.map(p=>"Bearer "+process.env[registry.get(p)!.key!]));
+  assert.deepEqual(sent.map(s=>JSON.parse(s.body).model),[primary.id,primary.id,gemini.id,groq.id]);
+  for (const s of sent.slice(1)) {
+    assert.match(s.body,/done.txt/);
+    assert.match(s.body,/Verified 4 bytes/);
+    assert.match(s.body,/Exit code 0/);
+  }
+  assert.doesNotMatch(JSON.stringify([session.history,result,sent.map(s=>s.body)]),/dummy-[a-z]+-key/);
+  assert.equal(approvals,1);
+  assert.equal(result.actions?.length,2);
+  assert.equal(fs.readFileSync(path.join(root,"done.txt"),"utf8"),"KYRO");
+  assert.equal(fs.readFileSync(path.join(root,"count.txt"),"utf8").trim(),"once");
+  assert.equal(gateway.providers.get("openrouter"),6000);
+  assert.equal(gateway.quotas.get("groq")?.requestsLeft,12);
+  assert.equal(gateway.quotas.get("groq")?.requestsReset,122500);
+  assert.deepEqual(session.history.filter(e=>e.event==="switch").map(e=>e.provider),["gemini","groq"]);
+});
+
+test("02 model-specific 429 tries another model before another company",async t=>{
+  const {session}=setup(t,{models:[primary,gemini,secondary]});
+  assert.equal(await session.request(request,async({model})=>{
+    if (model.id===primary.id) throw {status:429,message:"model-specific quota exhausted"};
+    return model.id;
+  }), secondary.id);
+});
+
+test("07-11 incompatible, disabled, missing key, paid, unknown cost and unapproved workspace are skipped",async t=>{
+  const {session,gateway}=setup(t,{models:[{...primary,tools:false},{...secondary,enabled:false},
+    {...model("openrouter","x/p:free"),billing:"paid"},{...model("openrouter","x/u:free"),inputCost:undefined},
+    gemini,groq,local]});
+  const key=process.env.GEMINI_API_KEY!;
+  delete process.env.GEMINI_API_KEY;
+  try {
+    gateway.config.providerOptions.groq!.workspaces=[];
+    assert.equal(await session.request(request,async({model})=>model.id),local.id);
+    assert.equal(session.requests,1);
+  } finally {process.env.GEMINI_API_KEY=key;}
+});
+
+test("16,17 cloud outages fall back to a local capability-checked Ollama endpoint",async t=>{
+  const {session,root}=setup(t,{models:[primary,gemini,groq,local]});
+  const {planner,plan}=fixture();
+  const urls:string[]=[];
+  t.mock.method(globalThis,"fetch",async (url:string)=>{
+    urls.push(url);
+    if (url.endsWith("/api/show")) return Response.json({capabilities:["completion","tools"]});
+    if (url.startsWith("https:")) return failure(503,"provider-wide outage");
+    return stream(urls.filter(v=>v.endsWith("/v1/chat/completions") && v.startsWith("http:")).length===1);
+  });
+  const result=await planner.runPlan(plan.id,async()=>true,root,{routing:session});
+  assert.equal(result.status,"completed",JSON.stringify([result.steps,session.history]));
+  assert.equal(session.active,local.id);
+  assert.equal(urls.filter(v=>v.startsWith("https:")).length,3);
+  assert.ok(urls.includes("http://127.0.0.1:11434/api/show"));
+  assert.ok(urls.includes("http://127.0.0.1:11434/v1/chat/completions"));
+});
+
+test("18-20 all providers unavailable pause and safely resume after cooldown",async t=>{
+  const {session,root,advance}=setup(t,{models:[primary,gemini,groq,local]});
+  const {planner,plan}=fixture();
+  let n=0, approvals=0, paused=false;
+  let saved="";
+  session.hooks.save=record=>{saved=writePauseRecord(record,path.join(root,"receipts"));};
+  t.mock.method(globalThis,"fetch",async (url:string)=>{
+    if (url.endsWith("/api/show")) return Response.json({capabilities:[]});
+    if (++n===1) return stream(true);
+    return paused ? stream() : failure(503,"provider-wide outage");
+  });
+  session.hooks.pause=async error=>{
+    assert.equal(plan.status,"paused");
+    assert.equal(plan.actions?.length,2);
+    assert.equal(session.requests,5);
+    const receipt=fs.readFileSync(saved,"utf8");
+    assert.equal(JSON.parse(receipt).taskId,plan.id);
+    assert.equal(JSON.parse(receipt).actions.length,2);
+    assert.doesNotMatch(receipt,/dummy-|echo once|cmd.exe/);
+    assert.ok(error.retryAt);
+    paused=true;
+    advance(5000);
+    return true;
+  };
+  const result=await planner.runPlan(plan.id,async()=>{approvals++;return true;},root,{routing:session});
+  assert.equal(result.status,"completed",JSON.stringify([result.steps,session.history]));
+  assert.equal(approvals,1);
+  assert.equal(session.requests,6);
+  assert.equal(fs.readFileSync(path.join(root,"count.txt"),"utf8").trim(),"once");
+});
+
+test("21,23,24 cancellation, invalid credentials and global budget stop cross-company retries",async t=>{
+  const {session}=setup(t,{models:[primary,gemini]});
+  const controller=new AbortController();
+  await assert.rejects(session.request({...request,signal:controller.signal},async()=>{
+    controller.abort(); throw {status:503};
+  }),/abort/i);
+  assert.equal(session.requests,1);
+  await assert.rejects(session.request(request,async()=>{throw {status:401};}),
+    (e:unknown)=>e instanceof ModelFailure && e.reason==="authentication");
+  assert.equal(session.requests,2);
+  const limited=setup(t,{models:[primary,gemini],maxRequests:1});
+  await assert.rejects(limited.session.request(request,async()=>{throw {status:429,message:"shared"};}),/budget/);
+  assert.equal(limited.session.requests,1);
+});
+
+test("25 incomplete streamed tools are discarded before switching providers",async t=>{
+  const {session,root}=setup(t,{models:[primary,gemini]});
+  const {planner,plan}=fixture();
+  let n=0, approvals=0;
+  t.mock.method(globalThis,"fetch",async()=>{n++;return stream(n<=2,n===1);});
+  const result=await planner.runPlan(plan.id,async()=>{approvals++;return true;},root,{routing:session});
+  assert.equal(result.status,"completed",JSON.stringify([result.steps,session.history]));
+  assert.equal(approvals,1);
+  assert.equal(result.actions?.length,2);
+  assert.equal(session.requests,3);
+});
+
+test("local-only refuses cloud-backed Ollama without sending any prompt",async t=>{
+  const {root,session}=setup(t,{localOnly:true});
+  const {planner,plan}=fixture();
+  const urls:string[]=[];
+  t.mock.method(globalThis,"fetch",async(url:string)=>{
+    urls.push(url);
+    return Response.json({remote_model:"remote",capabilities:["completion","tools"]});
+  });
+  const result=await planner.runPlan(plan.id,async()=>assert.fail(),root,{routing:session});
+  assert.equal(result.status,"failed");
+  assert.deepEqual(urls,["http://127.0.0.1:11434/api/show"]);
+  await assert.rejects(session.request(request,async()=>assert.fail()),RoutingPaused);
+});
+
+test("workspace authorization is checked before plan generation and cannot move mid-task",async t=>{
+  const {session,root}=setup(t,{models:[gemini,groq],providerOptions:{
+    gemini:{workspaces:[process.cwd()],unbilled:true},groq:{workspaces:[process.cwd()]},
+  }});
+  let calls=0;
+  t.mock.method(globalThis,"fetch",async()=>{calls++;throw Error("unexpected");});
+  await assert.rejects(new Planner().createPlan("Inspect this private project",session),RoutingPaused);
+  assert.equal(calls,0);
+  assert.throws(()=>session.bindWorkspace(path.dirname(root)),/workspace changed/);
+});
+
+test("provider controls, local lock and limits remain scoped",async t=>{
+  const {gateway,session}=setup(t);
+  await modelCommand("/provider disable openrouter",gateway);
+  assert.equal(await session.request(request,async a=>a.model.provider),"gemini");
+  await modelCommand("/model local",gateway);
+  assert.equal(await session.request(request,async a=>a.model.provider),"ollama");
+  await modelCommand("/provider auto",gateway);
+  await modelCommand("/provider disable ollama",gateway);
+  await assert.rejects(session.request(request,async()=>assert.fail()),RoutingPaused);
+  const status=await modelCommand("/providers",gateway);
+  assert.match(status,/ollama.*DISABLED/);
+  assert.doesNotMatch(status,/dummy-/);
+});
+
+test("direct Gemini to Groq handoff redacts credentials from actual HTTP payloads",async t=>{
+  const {session,root}=setup(t,{models:[gemini,groq]});
+  const goal="Read notes.txt";
+  const planner=new Planner();
+  const plan=planner.createPlanFromSteps(goal,[{id:"first",description:goal,dependencies:[]}]);
+  fs.writeFileSync(path.join(root,"notes.txt"),"data dummy-google-key dummy-groq-key");
+  const payloads:string[]=[];
+  t.mock.method(globalThis,"fetch",async (_url:string,init:RequestInit)=>{
+    payloads.push(String(init.body));
+    if (payloads.length===2) return failure(429,"quota per project exceeded");
+    if (payloads.length===3) return stream();
+    const call={index:0,id:"read",type:"function",function:{name:"read_file",arguments:'{"path":"notes.txt"}'}};
+    const chunk=(delta:object,finish_reason:string|null)=>"data: "+JSON.stringify({id:"one",model:"gemini",
+      object:"chat.completion.chunk",created:1,choices:[{index:0,delta,finish_reason}]})+"\n\n";
+    return new Response(chunk({role:"assistant",tool_calls:[call]},null)+chunk({},"tool_calls")+"data: [DONE]\n\n",
+      {headers:{"content-type":"text/event-stream"}});
+  });
+  const result=await planner.runPlan(plan.id,async()=>assert.fail(),root,{routing:session});
+  assert.equal(result.status,"completed",JSON.stringify([result.steps,session.history]));
+  assert.equal(session.active,groq.id);
+  assert.equal(payloads.length,3);
+  assert.match(payloads[2]!,/REDACTED/);
+  assert.doesNotMatch(JSON.stringify(result),/dummy-/);
+  assert.doesNotMatch(payloads.join(""),/dummy-/);
+});
+
+test("reported depleted quota blocks just that provider until its reset",async t=>{
+  const {session,gateway,advance,root}=setup(t,{models:[groq,local]});
+  await session.request(request,async a=>a.headers(new Headers({
+    "x-ratelimit-remaining-requests":"0","x-ratelimit-reset-requests":"1m5s",
+  })));
+  assert.equal(await session.request(request,async a=>a.model.provider),"ollama");
+  advance(65001);
+  const fresh=new RoutingSession(gateway);
+  fresh.bindWorkspace(root);
+  assert.equal(await fresh.request(request,async a=>a.model.provider),"groq");
+});
+
+test("authorized automatic resume waits for the reset and rechecks evidence",async () => {
+  let now = 1000;
+  let checks = 0;
+  const gateway = new ModelGateway({models:[primary],autoResume:true}, {
+    now: () => now, random: () => 0,
+    wait: async (ms, signal) => {
+      signal.throwIfAborted();
+      assert.equal(ms,5000);
+      now += ms;
+    },
+  });
+  const session = new RoutingSession(gateway);
+  const result = await session.request({...request, checkBeforeResume: () => { checks++; }}, async () => {
+    if (session.requests === 1) throw {status:429, headers:{"Retry-After":"5"}};
+    return "done";
+  });
+  assert.equal(result,"done");
+  assert.equal(session.requests,2);
+  assert.equal(checks,1);
+  assert.equal(session.history.find(e=>e.event==="paused")?.retryAt,6000);
+});
+
+test("local calculator chat accounts for follow-ups and keeps earlier messages local",async t=>{
+  const {session,gateway}=setup(t);
+  const {askAI}=await import("./chat.js");
+  await modelCommand("/model local",gateway);
+  const messages=[{role:"user" as const,content:"Calculate 345 * 6"}];
+  let requests=0;
+  t.mock.method(globalThis,"fetch",async (url:string,init:RequestInit)=>{
+    assert.match(url,/^http:\/\/127\.0\.0\.1:11434\//);
+    if (url.endsWith("/api/show")) return Response.json({capabilities:["completion","tools"]});
+    requests++;
+    if (requests===2) assert.match(String(init.body),/2070/);
+    const call={index:0,id:"calc",type:"function",function:{name:"calculator",arguments:'{"expression":"345 * 6"}'}};
+    const chunk = (delta:object, finish_reason:string|null=null) =>
+      "data: "+JSON.stringify({id:"answer",model:local.id,object:"chat.completion.chunk",created:1,
+        choices:[{index:0,delta,finish_reason}]})+"\n\n";
+    const body = requests===1 ? chunk({role:"assistant",tool_calls:[call]})+chunk({},"tool_calls") :
+      chunk({role:"assistant",content:"2070 dummy-"})+chunk({content:"google-key\nDone."})+chunk({},"stop");
+    return new Response(body+"data: [DONE]\n\n",{headers:{"content-type":"text/event-stream"}});
+  });
+  const lines:string[]=[];
+  assert.equal(await askAI(messages,session,line=>lines.push(line)),"2070 [REDACTED]\nDone.");
+  assert.deepEqual(lines,["2070 [REDACTED]\n","Done."]);
+  assert.equal(session.requests,2);
+  await modelCommand("/provider auto",gateway);
+  await modelCommand("/provider disable ollama",gateway);
+  await assert.rejects(askAI(messages,session),RoutingPaused);
+  assert.equal(requests,2);
+});
+
+test("a workspace marked private covers descendants and cannot be unlocked from the dashboard",async t=>{
+  const {root}=setup(t);
+  const gateway=new ModelGateway({localWorkspaces:[root],models:[primary,local],allowedProviders:["openrouter","ollama"]});
+  const session=new RoutingSession(gateway);
+  session.bindWorkspace(path.join(root,"nested","new-project"));
+  await modelCommand("/provider auto",gateway);
+  assert.equal(await session.request(request,async a=>a.model.provider),"ollama");
+  const ancestor=new RoutingSession(gateway);
+  ancestor.bindWorkspace(path.dirname(root));
+  assert.equal(await ancestor.request(request,async a=>a.model.provider),"ollama");
+  assert.equal(await new RoutingSession(gateway).request(request,async a=>a.model.provider),"openrouter");
+});
+
+test("direct cloud requires a separate billing confirmation and exact workspace",async t=>{
+  const {root}=setup(t);
+  for (const options of [{workspaces:[root]}, {unbilled:true}, {workspaces:[path.dirname(root)],unbilled:true}]) {
+    const gateway=new ModelGateway({allowedProviders:["gemini"],providerOptions:{gemini:options},models:[gemini]});
+    const session=new RoutingSession(gateway);
+    session.bindWorkspace(root);
+    await assert.rejects(session.request(request,async()=>assert.fail()),RoutingPaused);
+    assert.equal(session.requests,0);
+  }
+});
+
+test("provider queue leaves room for other authorized providers and checks policy before dispatch",async t=>{
+  const {root}=setup(t);
+  const gateway=new ModelGateway({
+    concurrency:2,models:[primary,gemini],allowedProviders:["openrouter","gemini"],
+    providerOptions:{openrouter:{concurrency:1},gemini:{workspaces:[root],unbilled:true}},
+  });
+  const first=new RoutingSession(gateway);
+  const queued=new RoutingSession(gateway);
+  const independent=new RoutingSession(gateway);
+  for (const s of [first,queued,independent]) s.bindWorkspace(root);
+  let release!:()=>void;
+  const busy=new Promise<void>(resolve=>{release=resolve;});
+  let markStarted!:()=>void;
+  const started=new Promise<void>(resolve=>{markStarted=resolve;});
+  const running=first.request(request,async()=>{markStarted(); return busy;});
+  await started;
+  const waiting=queued.request(request,async a=>a.model.provider);
+  await modelCommand("/provider disable openrouter",gateway);
+  assert.equal(queued.requests,0);
+  assert.equal(await independent.request(request,async a=>a.model.provider),"gemini");
+  release();
+  await running;
+  assert.equal(await waiting,"gemini");
+  assert.equal(queued.requests,1);
+});

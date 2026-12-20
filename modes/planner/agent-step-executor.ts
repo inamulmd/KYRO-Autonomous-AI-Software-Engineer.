@@ -16,12 +16,19 @@ export async function executePlannerStep(
   step: PlanStep, planGoal: string, completedSteps: PlanStep[],
   approvalHandler: Approval = approveCLI, workspacePath = process.cwd(),
   task = new TaskRun(planGoal, workspacePath, approvalHandler),
+  pending: PlanStep[] = [],
 ): Promise<string> {
   const previous = completedSteps.map(s =>
     `${s.id}: ${s.description}\n${s.result?.slice(0, 1200)}`
   ).join("\n");
+  const remaining = pending.map(s => s.id + ": " + s.description).join("\n");
+  const verified = task.tracker.getActions().filter(a => a.status === "executed" && a.evidence)
+    .map(a => [a.type, a.path, a.evidence]);
   return task.step(
     `Original goal and constraints:\n${planGoal}\nCompleted steps:\n${previous || "None"}
+Verified prior operations: ${JSON.stringify(verified)}
+Pending steps for context only:
+${remaining || "None"}
 Complete only this step and provide tool evidence:\n${step.description}`,
     step.description,
   );

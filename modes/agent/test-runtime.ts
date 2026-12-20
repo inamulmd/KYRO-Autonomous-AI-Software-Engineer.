@@ -6,6 +6,10 @@ import { tmpdir } from "node:os";
 import { TaskRun, type Call, type Infer, type RunOptions, type Approval } from "./agent.js";
 import { Planner } from "../planner/planner.js";
 
+// Isolate SDK fixtures from local routing preferences.
+delete process.env.KYRO_MODEL_POOL;
+process.env.DOTENV_CONFIG_PATH = process.platform === "win32" ? "NUL" : "/dev/null";
+
 function workspace(t: TestContext) {
   const root = fs.mkdtempSync(path.join(tmpdir(), "kyro-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));

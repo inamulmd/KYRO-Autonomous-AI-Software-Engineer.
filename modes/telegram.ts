@@ -1,3 +1,8 @@
+import { writePauseRecord } from "../ai/checkpoint.js";
+import { redact } from "../ai/providers.js";
+import { RoutingSession, modelGateway } from "../ai/model-gateway.js";
+import { formatEvent, modelCommand } from "../ai/model-commands.js";
+import { RoutingPaused } from "../ai/model-errors.js";
 
 import { Markup, Telegraf } from "telegraf";
 import { env } from "../config/env.js";
@@ -17,6 +22,8 @@ const activePlans = new Map<string, {
   expires: number;
   controller: AbortController;
   running: boolean;
+  routing: RoutingSession;
+  resume?: () => void;
 }>();
 
 const pendingApprovals = new Map<string, {
@@ -48,7 +55,7 @@ function requestActionApproval(
       before: a.details.before, after: a.details.after })
   ).join("\n");
   const prompt = `Plan ${planId}\nWorkspace ${workspace}\nApprove changes?\n${description}`;
-  if (signal.aborted) return Promise.resolve(false);
+  if (signal.aborted || redact(prompt) !== prompt) return Promise.resolve(false);
 
   return new Promise(resolve => {
     const cancel = () => decide(false);
@@ -96,7 +103,7 @@ export async function startTelegramBot(): Promise<void> {
         "/help - Show commands\n" +
         "/ping - Check the bot\n" +
         "/id - Show your Telegram user ID\n" +
-        "/plan <goal> - Generate and run a plan\n/cancel <plan ID> - Stop a plan",
+        "/plan <goal> - Generate and run a plan\n/cancel <plan ID> - Stop a plan\n/resume <plan ID> - Retry paused inference\n/model help - Model settings\n/providers - Provider health",
     );
   });
 
@@ -107,7 +114,7 @@ export async function startTelegramBot(): Promise<void> {
         "/help - Show commands\n" +
         "/ping - Check the bot\n" +
         "/id - Show your Telegram user ID\n" +
-        "/plan <goal> - Generate and run a plan\n/cancel <plan ID> - Stop a plan",
+        "/plan <goal> - Generate and run a plan\n/cancel <plan ID> - Stop a plan\n/resume <plan ID> - Retry paused inference\n/model help - Model settings\n/providers - Provider health",
     );
   });
 
@@ -127,7 +134,20 @@ export async function startTelegramBot(): Promise<void> {
     await ctx.reply(`Your Telegram user ID is: ${ctx.from.id}`);
   });
 
-  ////Plan the workflow
+  bot.command(["model", "models", "providers", "provider", "budget"], async ctx => {
+    if (!isOwner(ctx.from.id)) return ctx.reply("Access denied.");
+    const output = await modelCommand(ctx.message.text);
+    for (let i = 0; i < output.length; i += 3900) await ctx.reply(output.slice(i, i + 3900));
+  });
+
+  bot.command("resume", async ctx => {
+    if (!isOwner(ctx.from.id)) return ctx.reply("Access denied.");
+    const id = ctx.message.text.split(/\s+/)[1] ?? "";
+    const entry = activePlans.get(id);
+    if (!entry?.resume || entry.chatId !== ctx.chat.id) return ctx.reply("No paused plan with that ID.");
+    entry.resume();
+    return ctx.reply("Checking model availability.");
+  });
   bot.command("plan", async (ctx) => {
     if (!isOwner(ctx.from?.id)) {
       await ctx.reply(
@@ -143,6 +163,10 @@ export async function startTelegramBot(): Promise<void> {
       .replace(/^\/plan(?:@\w+)?\s*/i, "")
       .trim();
 
+    if (redact(rawRequest) !== rawRequest) {
+      await ctx.reply("Remove credentials from the request. Configure keys locally.");
+      return;
+    }
     const requestLines = rawRequest.split(/\r?\n/);
     const workspaceLine = requestLines.find((line) =>
       /^workspace\s*:/i.test(line),
@@ -191,10 +215,20 @@ export async function startTelegramBot(): Promise<void> {
 
     try {
       const planner = new Planner();
-      const plan = await planner.createPlan(goal);
+      const routing = new RoutingSession(modelGateway(), {
+        save: record => {
+          try { writePauseRecord(record); }
+          catch { console.warn("Could not save local pause record."); }
+        },
+        notify: event => {
+          void bot.telegram.sendMessage(ctx.chat.id, formatEvent(event)).catch(() => {});
+        },
+      });
+      routing.bindWorkspace(workspacePath);
+      const plan = await planner.createPlan(goal, routing);
 
       activePlans.set(plan.id, {
-        planner,
+        planner, routing,
         chatId: ctx.chat.id,
         running: false,
         workspacePath,
@@ -216,6 +250,10 @@ export async function startTelegramBot(): Promise<void> {
         .join("\n\n");
 
       const proposal = `Plan ${plan.id}\nGoal: ${goal}\nWorkspace: ${workspacePath}\n\n${stepsText}`;
+      if (redact(proposal) !== proposal) {
+        activePlans.delete(plan.id);
+        throw new Error("Sensitive plan blocked");
+      }
       if (proposal.length > 3900) {
         await ctx.telegram.sendDocument(ctx.chat.id, {
           source: Buffer.from(proposal), filename: "kyro-plan.txt",
@@ -244,7 +282,8 @@ export async function startTelegramBot(): Promise<void> {
         },
       );
     } catch (error) {
-      await ctx.reply("Could not generate or display the plan. Check provider and bot settings.");
+      await ctx.reply(error instanceof RoutingPaused ? error.message + " Retry /plan when ready." :
+        "Could not generate or display the plan. Check provider and bot settings.");
     }
   });
 
@@ -283,11 +322,23 @@ export async function startTelegramBot(): Promise<void> {
       try {
         entry.controller.signal.throwIfAborted();
         fs.mkdirSync(entry.workspacePath, { recursive: true });
+        entry.routing.hooks.pause = (error, signal) => new Promise(resolve => {
+          const finish = (value: boolean) => {
+            delete entry.resume;
+            signal.removeEventListener("abort", cancel);
+            resolve(value);
+          };
+          const cancel = () => finish(false);
+          entry.resume = () => finish(true);
+          signal.addEventListener("abort", cancel, { once: true });
+          void bot.telegram.sendMessage(entry.chatId,
+            error.message + "\nUse /resume " + planId + " or /cancel " + planId).catch(cancel);
+        });
         const completedPlan = await entry.planner.runPlan(
           planId,
           (actions, signal) => requestActionApproval(bot, entry.chatId, actions, planId, entry.workspacePath, signal),
           entry.workspacePath,
-          { signal: entry.controller.signal },
+          { signal: entry.controller.signal, routing: entry.routing },
         );
 
         const summary = completedPlan.steps
@@ -305,7 +356,7 @@ export async function startTelegramBot(): Promise<void> {
 
         await bot.telegram.sendMessage(
           entry.chatId,
-          `Planner finished: ${completedPlan.status}\n\n${summary}`.slice(
+          `Planner finished: ${completedPlan.status}\n\n${redact(summary)}`.slice(
             0,
             3900,
           ),
@@ -315,17 +366,17 @@ export async function startTelegramBot(): Promise<void> {
           await bot.telegram.sendMessage(
             entry.chatId,
             `Planner execution failed:\n${
-              error instanceof Error ? error.message : String(error)
+              error instanceof Error ? redact(error.message) : "Execution failed"
             }`.slice(0, 3900),
           );
         } catch (sendError) {
-          console.error("Could not send Planner failure message:", sendError);
+          console.error("Could not send Planner failure message");
         }
       } finally {
         activePlans.delete(planId);
       }
     })().catch((error) => {
-      console.error("Unexpected Planner background error:", error);
+      console.error("Unexpected Planner background error");
     });
 
   });
@@ -343,7 +394,7 @@ export async function startTelegramBot(): Promise<void> {
   });
 
   bot.catch((error) => {
-    console.error("Telegram bot error:", error);
+    console.error("Telegram bot error");
   });
 
   await bot.launch();
