@@ -12,9 +12,15 @@ export type ActionStatus =
   | "pending"
   | "executed"
   | "approved"
+  | "running"
+  | "failed"
+  | "cancelled"
+  | "expired"
   | "rejected";
 
 export interface ActionLog {
+  taskId: string;
+  workspace: string;
   id: string;
   timestamp: Date;
   type: ActionType;
@@ -30,6 +36,10 @@ export interface ActionLog {
   };
   status: ActionStatus;
   userApproved?: boolean;
+  durationMs?: number;
+  shell?: ShellResult;
+  evidence?: string;
+  error?: string;
 }
 
 export interface AgentConfig {

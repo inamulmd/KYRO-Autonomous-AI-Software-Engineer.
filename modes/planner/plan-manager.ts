@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type {
   Plan,
   PlanStatus,
@@ -12,7 +13,7 @@ export class PlanManager {
     const now = new Date();
 
     const plan: Plan = {
-      id: `plan_${Date.now()}`,
+      id: `plan_${randomUUID()}`,
       goal,
       status: "pending",
       steps: steps.map((step) => ({

@@ -1,9 +1,10 @@
 {
-  "name": "x.opneclaw",
+  "name": "kyro",
   "version": "1.0.0",
   "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "node --import tsx --test modes/agent/test-shell-guard.ts modes/planner/test-execution.ts modes/test-telegram.ts modes/agent/test-runtime.ts",
+    "typecheck": "tsc --noEmit"
   },
   "keywords": [],
   "author": "",

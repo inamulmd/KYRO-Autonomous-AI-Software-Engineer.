@@ -4,13 +4,13 @@ import { runWakeup } from "./tui/wakeup.js";
 const program = new Command();
 
 program
-  .name("xInamulClaw")
-  .description("xInamulClaw - AI Agent")
+  .name("KYRO")
+  .description("KYRO - AI Agent")
   .version("1.0.0");
 
 program
   .command("wakeup")
-  .description("Wake up xInamulClaw")
+  .description("Wake up KYRO")
   .action(runWakeup);
 
 program.parse();

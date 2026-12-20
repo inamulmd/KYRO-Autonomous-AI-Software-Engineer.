@@ -3,7 +3,7 @@ import { startCLI } from "../modes/cli.js";
 import { startTelegramBot } from "../modes/telegram.js";
 
 export async function runWakeup () {
-  console.log("\n🚀 xInamulClaw is waking up...\n");
+  console.log("\n🚀 KYRO is waking up...\n");
 
   const mode = await select({
     message: "Which mode do you want to use?",

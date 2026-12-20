@@ -32,6 +32,8 @@ export async function generatePlan(goal: string): Promise<GeneratedPlan> {
   const { object } = await generateObject({
     model: openrouter("openrouter/free"),
     schema: planSchema,
+    abortSignal: AbortSignal.timeout(60_000),
+    maxRetries: 0,
     prompt: `
 Create a practical, ordered plan for this goal:
 

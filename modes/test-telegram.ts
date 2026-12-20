@@ -1,0 +1,79 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { Telegraf, Telegram } from "telegraf";
+import fs from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { TaskRun, type Approval, type RunOptions, type Infer } from "./agent/agent.js";
+import { Planner } from "./planner/planner.js";
+
+test("overlapping plan callbacks start once and acknowledge each press once", {timeout: 15_000}, async t => {
+  process.env.OPENROUTER_API_KEY = "offline";
+  process.env.TELEGRAM_ALLOWED_USER_ID = "42";
+  process.env.TELEGRAM_BOT_TOKEN = "offline";
+  const { startTelegramBot } = await import("./telegram.js");
+  let bot!: Telegraf;
+  let planId = "";
+  let runs = 0;
+  let acknowledgements = 0;
+  let actionButton = "";
+  let resolveButton!: () => void;
+  const ready = new Promise<void>(resolve => { resolveButton = resolve; });
+  let notify!: () => void;
+  const finished = new Promise<void>(resolve => { notify = resolve; });
+  const root = fs.mkdtempSync(path.join(tmpdir(),"kyro-bot-"));
+  t.after(() => fs.rmSync(root, { recursive:true, force:true }));
+  const goal = "Create a file named a.txt";
+  const infer: Infer = async messages => messages.length === 1 ?
+    {text:"", calls:[{toolName:"create_file",toolCallId:"one",input:{path:"a.txt",content:"same"}}]} :
+    {text:"Verified.",calls:[]};
+  t.mock.method(Telegraf.prototype, "launch", async function(this: Telegraf) {
+    bot = this;
+    bot.botInfo = { id: 123, first_name: "Bot", is_bot: true, username: "kyro",
+      can_join_groups: false, can_read_all_group_messages: false, supports_inline_queries: false };
+  });
+  t.mock.method(Telegram.prototype, "callApi", async (method: string, payload: {text?:string;reply_markup?:{inline_keyboard:{callback_data:string}[][]}}) => {
+    if (method === "sendMessage" && payload.reply_markup) {
+      actionButton = payload.reply_markup.inline_keyboard[0]![0]!.callback_data;
+      resolveButton();
+    }
+    if (payload.text?.startsWith("Planner finished: completed")) notify();
+    if (method === "answerCallbackQuery") acknowledgements++;
+    return { message_id: 1 };
+  });
+  t.mock.method(Planner.prototype, "createPlan", async function(this: Planner) {
+    const plan = this.createPlanFromSteps(goal, [{id:"one", description:goal, dependencies:[]}]);
+    planId = plan.id;
+    return plan;
+  });
+  const runPlan = Planner.prototype.runPlan;
+  t.mock.method(Planner.prototype, "runPlan", async function(this: Planner, id:string, approve: Approval, workspace:string, options:RunOptions) {
+    runs++;
+    return runPlan.call(this,id,approve,workspace,{...options,infer});
+  });
+  await startTelegramBot();
+  const from = {id:42, first_name:"Owner", is_bot:false};
+  const chat = {id:23, type:"private" as const, first_name:"Owner"};
+  const message = {from, chat, message_id:1, date:1, text:"/plan offline\nworkspace: " + root,
+    entities:[{type:"bot_command" as const, offset:0, length:5}]};
+  await bot.handleUpdate({update_id:1, message});
+  const press = (id: number) => bot.handleUpdate({ update_id:id,
+    callback_query:{id:String(id), from, message, chat_instance:"test", data:"plan:approve:" + planId} });
+  await Promise.all([press(2), press(3)]);
+  assert.equal(runs, 1);
+  assert.equal(acknowledgements, 2);
+  await ready;
+  const pressAction = (id:number, chatId=23, owner=42) => bot.handleUpdate({update_id:id,
+    callback_query:{id:String(id), from:{...from,id:owner},
+      message:{...message,chat:{...chat,id:chatId}}, chat_instance:"test", data:actionButton}});
+  await pressAction(4,99);
+  await pressAction(5,23,99);
+  assert.deepEqual(fs.readdirSync(root),[]);
+  await Promise.all([pressAction(6),pressAction(7)]);
+  await finished;
+  assert.equal(acknowledgements,6);
+  const cliRoot = fs.mkdtempSync(path.join(tmpdir(),"kyro-direct-"));
+  t.after(() => fs.rmSync(cliRoot, {recursive:true,force:true}));
+  await new TaskRun(goal,cliRoot,async () => true,{infer}).step(goal,goal);
+  assert.deepEqual(fs.readFileSync(path.join(root,"a.txt")),fs.readFileSync(path.join(cliRoot,"a.txt")));
+});

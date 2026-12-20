@@ -1,11 +1,7 @@
-
-import { generatePlan } from "./plan-generator.js";
 import { PlanManager } from "./plan-manager.js";
 import type { Plan, PlanStep } from "./types.js";
 
-import { executePlannerStep } from "./agent-step-executor.js";
-
-import type { ActionLog } from "../agent/types.js";
+import type { Approval, RunOptions } from "../agent/agent.js";
 
 import path from "node:path";
 
@@ -13,10 +9,11 @@ export class Planner {
   private manager = new PlanManager();
 
   async createPlan(goal: string): Promise<Plan> {
+    const { generatePlan } = await import("./plan-generator.js");
     const generated = await generatePlan(goal);
 
     return this.manager.createPlan(
-      `${generated.title}: ${goal.trim()}`,
+      goal.trim(),
       generated.steps.map((step) => ({
         id: step.id,
         description: step.description,
@@ -25,15 +22,12 @@ export class Planner {
     );
   }
 
-
   createPlanFromSteps(
     goal: string,
     steps: Omit<PlanStep, "status">[],
   ): Plan {
     return this.manager.createPlan(goal, steps);
   }
-
-
 
   getPlan(planId: string): Plan | undefined {
     return this.manager.getPlan(planId);
@@ -43,40 +37,34 @@ export class Planner {
     return this.manager.getPlans();
   }
 
-   
-
-
-
   async runPlan(
     planId: string,
-    approvalHandler?: (actions: ActionLog[]) => Promise<boolean>,
-    workspacePath: string = process.cwd(),
-   ): Promise<Plan> {
+    approvalHandler?: Approval,
+    workspacePath = process.cwd(),
+    options: RunOptions = {},
+  ): Promise<Plan> {
     const plan = this.manager.getPlan(planId);
-
-    if (!plan) {
-      throw new Error(`Plan not found: ${planId}`);
-    }
-
-    const resolvedWorkspace = path.resolve(workspacePath);
-
-    return this.executePlan(
-      planId,
-      (step, completedSteps) =>
-        executePlannerStep(
-          step,
-          plan.goal,
-          completedSteps,
-          approvalHandler,
-          resolvedWorkspace,
-        ),
-    );
+    if (!plan) throw new Error("Plan not found");
+    const { executePlannerStep, approveCLI } = await import("./agent-step-executor.js");
+    const { TaskRun } = await import("../agent/agent.js");
+    const task = new TaskRun(plan.goal, path.resolve(workspacePath),
+      approvalHandler ?? approveCLI, options, planId);
+    return this.executePlan(planId, async (step, completed) => {
+      try {
+        const result = await executePlannerStep(step, plan.goal, completed,
+          task.approve, workspacePath, task);
+        if (completed.length + 1 === plan.steps.length) task.verify(plan.goal);
+        return result;
+      } finally {
+        plan.actions = task.tracker.getActions();
+      }
+    }, options.signal);
   }
 
   async executePlan(
     planId: string,
-    executeStep: ( step: PlanStep,
-    completedSteps: PlanStep[],) => Promise<string>,
+    executeStep: (step: PlanStep, completedSteps: PlanStep[]) => Promise<string>,
+    signal?: AbortSignal,
   ): Promise<Plan> {
     const initialPlan = this.manager.getPlan(planId);
 
@@ -84,6 +72,9 @@ export class Planner {
       throw new Error(`Plan not found: ${planId}`);
     }
 
+    if (initialPlan.status !== "pending" || !initialPlan.steps.length) {
+      throw new Error("Plan is empty or already handled");
+    }
     this.manager.updatePlanStatus(planId, "in_progress");
 
     while (true) {
@@ -117,13 +108,11 @@ export class Planner {
         this.manager.updateStepStatus(planId, step.id, "in_progress");
 
         try {
+          const completedSteps = plan.steps.filter(item => item.status === "completed");
 
-          const completedSteps = this.manager
-          .getPlan(planId)!
-          .steps.filter((item) => item.status === "completed");
-
+          signal?.throwIfAborted();
           const result = await executeStep(step, completedSteps);
-         
+          signal?.throwIfAborted();
 
           this.manager.updateStepStatus(
             planId,
@@ -157,7 +146,7 @@ export class Planner {
             }
           }
 
-          this.manager.updatePlanStatus(planId, "failed");
+          this.manager.updatePlanStatus(planId, signal?.aborted ? "cancelled" : "failed");
           return this.manager.getPlan(planId)!;
         }
       }

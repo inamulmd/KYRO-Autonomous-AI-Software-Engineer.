@@ -1,3 +1,4 @@
+import type { ActionLog } from "../agent/types.js";
 
 export type PlanStatus =
   | "pending"
@@ -27,6 +28,7 @@ export interface Plan {
   goal: string;
   status: PlanStatus;
   steps: PlanStep[];
+  actions?: readonly ActionLog[];
   createdAt: Date;
   updatedAt: Date;
 }

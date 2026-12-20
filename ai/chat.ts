@@ -22,7 +22,7 @@ export async function askAI(messages: Message[]) {
      stopWhen: stepCountIs(5),
 
     system: `
-You are xInamulClaw, an AI agent.
+You are KYRO, an AI agent.
 
 You can use tools when necessary.
 

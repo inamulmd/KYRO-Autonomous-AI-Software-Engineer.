@@ -1,58 +1,50 @@
+import { randomUUID } from "node:crypto";
 import type { ActionLog, ActionStatus } from "./types.js";
 import { isMutationType } from "./types.js";
 
+const next: Partial<Record<ActionStatus, ActionStatus[]>> = {
+  pending: ["approved", "rejected", "expired", "cancelled"],
+  approved: ["running", "cancelled"],
+  running: ["executed", "failed", "cancelled"],
+};
+
 export class ActionTracker {
-  private actions: ActionLog[] = [];
+  private readonly actions = new Map<string, ActionLog>();
 
-  log(
-    entry: Omit<ActionLog, "id" | "timestamp"> & {
-      id?: string;
-      timestamp?: Date;
-    },
-  ): ActionLog {
-        const action: ActionLog = {
-        id: entry.id ?? `action_${this.actions.length}`,
-        timestamp: entry.timestamp ?? new Date(),
-        type: entry.type,
-        path: entry.path,
-        details: { ...entry.details },
-        status: entry.status,
-        ...(entry.userApproved !== undefined && {
-          userApproved: entry.userApproved,
-        }),
-    };
+  constructor(private readonly taskId: string = randomUUID(), private readonly workspace = process.cwd()) {}
 
-    this.actions.push(action);
-
+  log(entry: Omit<ActionLog, "id" | "timestamp" | "taskId" | "workspace">): ActionLog {
+    if (entry.status !== (isMutationType(entry.type) ? "pending" : "executed")) {
+      throw new Error("Invalid initial action status");
+    }
+    const action = Object.freeze({
+      ...entry, taskId: this.taskId, workspace: this.workspace, id: randomUUID(), timestamp: new Date(),
+      details: Object.freeze({ ...entry.details }),
+    });
+    this.actions.set(action.id, action);
     return action;
   }
 
   getActions(): readonly ActionLog[] {
-    return this.actions;
+    return Array.from(this.actions.values());
   }
 
   getPendingMutations(): ActionLog[] {
-    return this.actions.filter(
-      (action) =>
-        isMutationType(action.type) && action.status === "pending",
-    );
+    return this.getActions().filter(a => a.status === "pending");
   }
 
-  updateStatus(
-    id: string,
-    status: ActionStatus,
-    userApproved?: boolean,
-  ): void {
-    const action = this.actions.find((item) => item.id === id);
-
-    if (!action) {
-      return;
+  updateStatus(id: string, status: ActionStatus,
+    result: Partial<Pick<ActionLog, "evidence" | "error" | "durationMs" | "shell">> = {}
+  ): ActionLog {
+    const current = this.actions.get(id);
+    if (!current || !next[current.status]?.includes(status)) {
+      throw new Error("Invalid action transition to " + status);
     }
-
-    action.status = status;
-
-    if (userApproved !== undefined) {
-      action.userApproved = userApproved;
-    }
+    const action = Object.freeze({
+      ...current, ...result, status,
+      userApproved: current.status === "pending" ? status === "approved" : current.userApproved === true,
+    });
+    this.actions.set(id, action);
+    return action;
   }
 }

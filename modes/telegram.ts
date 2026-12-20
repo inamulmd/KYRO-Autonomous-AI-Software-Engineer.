@@ -7,17 +7,23 @@ import type { ActionLog } from "./agent/types.js";
 import fs from "node:fs";
 import path from "node:path";
 
-const activePlans = new Map<
-  string,
-  { planner: Planner; chatId: number; running: boolean; workspacePath: string; }
->();
+import { randomUUID } from "node:crypto";
 
-const pendingApprovals = new Map<
-  string,
-  (approved: boolean) => void
->();
+const approvalMs = 300_000;
+const activePlans = new Map<string, {
+  planner: Planner;
+  chatId: number;
+  workspacePath: string;
+  expires: number;
+  controller: AbortController;
+  running: boolean;
+}>();
 
-let approvalCounter = 0;
+const pendingApprovals = new Map<string, {
+  chatId: number;
+  expires: number;
+  decide: (approved: boolean) => void;
+}>();
 
 function isOwner(userId?: number): boolean {
   return Boolean(
@@ -31,59 +37,44 @@ function requestActionApproval(
   bot: Telegraf,
   chatId: number,
   actions: ActionLog[],
+  planId: string,
+  workspace: string,
+  signal: AbortSignal,
 ): Promise<boolean> {
-  const requestId =
-    `a${Date.now().toString(36)}${(++approvalCounter).toString(36)}`;
+  const id = randomUUID();
+  const expires = Date.now() + approvalMs;
+  const description = actions.map(a =>
+    JSON.stringify({ type: a.type, path: a.path, command: a.details.command,
+      before: a.details.before, after: a.details.after })
+  ).join("\n");
+  const prompt = `Plan ${planId}\nWorkspace ${workspace}\nApprove changes?\n${description}`;
+  if (signal.aborted) return Promise.resolve(false);
 
-  const description = actions
-    .map(
-      (action, index) =>
-        `${index + 1}. ${action.type}\n` +
-        `Path: ${action.path}` +
-        (action.details.command
-          ? `\nCommand: ${action.details.command}`
-          : ""),
-    )
-    .join("\n\n");
-
-  return new Promise((resolve) => {
-    const timeout = setTimeout(() => {
-      pendingApprovals.delete(requestId);
-      resolve(false);
-      void bot.telegram.sendMessage(
-        chatId,
-        "Approval expired. The pending actions were rejected.",
-      );
-    }, 5 * 60 * 1000);
-
-    pendingApprovals.set(requestId, (approved) => {
-      clearTimeout(timeout);
-      resolve(approved);
-    });
-
-    void bot.telegram
-      .sendMessage(
-        chatId,
-        `The Agent requests approval for these actions:\n\n${description}`,
-        Markup.inlineKeyboard([
-          [
-            Markup.button.callback(
-              "✅ Approve actions",
-              `action:approve:${requestId}`,
-            ),
-            Markup.button.callback(
-              "❌ Reject actions",
-              `action:reject:${requestId}`,
-            ),
-          ],
-        ]),
-      )
-      .catch((error) => {
-        clearTimeout(timeout);
-        pendingApprovals.delete(requestId);
-        console.error("Could not send Telegram approval request:", error);
-        resolve(false);
-      });
+  return new Promise(resolve => {
+    const cancel = () => decide(false);
+    const decide = (approved: boolean) => {
+      pendingApprovals.delete(id);
+      clearTimeout(timer);
+      signal.removeEventListener("abort", cancel);
+      resolve(approved && Date.now() < expires && !signal.aborted);
+    };
+    const timer = setTimeout(() => {
+      cancel();
+      void bot.telegram.sendMessage(chatId, "Approval expired.").catch(() => {});
+    }, approvalMs);
+    signal.addEventListener("abort", cancel, { once: true });
+    pendingApprovals.set(id, { chatId, expires, decide });
+    const buttons = Markup.inlineKeyboard([[
+      Markup.button.callback("Approve actions", "action:approve:" + id),
+      Markup.button.callback("Reject actions", "action:reject:" + id),
+    ]]);
+    // Keep the entire change reviewable when it exceeds the text limit.
+    const delivery = prompt.length <= 4000
+      ? bot.telegram.sendMessage(chatId, prompt, buttons)
+      : bot.telegram.sendDocument(chatId, {
+          source: Buffer.from(prompt), filename: "kyro-approval.txt",
+        }, { caption: "Review all proposed changes for " + planId, ...buttons });
+    void delivery.catch(cancel);
   });
 }
 
@@ -100,28 +91,28 @@ export async function startTelegramBot(): Promise<void> {
 
   bot.start(async (ctx) => {
     await ctx.reply(
-      "Welcome to xInamulClaw!\n\n" +
+      "Welcome to KYRO!\n\n" +
         "/start - Start the bot\n" +
         "/help - Show commands\n" +
         "/ping - Check the bot\n" +
         "/id - Show your Telegram user ID\n" +
-        "/plan <goal> - Generate and run a plan",
+        "/plan <goal> - Generate and run a plan\n/cancel <plan ID> - Stop a plan",
     );
   });
 
   bot.help(async (ctx) => {
     await ctx.reply(
-      "xInamulClaw commands:\n\n" +
+      "KYRO commands:\n\n" +
         "/start - Start the bot\n" +
         "/help - Show commands\n" +
         "/ping - Check the bot\n" +
         "/id - Show your Telegram user ID\n" +
-        "/plan <goal> - Generate and run a plan",
+        "/plan <goal> - Generate and run a plan\n/cancel <plan ID> - Stop a plan",
     );
   });
 
   bot.command("ping", async (ctx) => {
-    await ctx.reply("Pong! xInamulClaw is online.");
+    await ctx.reply("Pong! KYRO is online.");
   });
 
   bot.command("id", async (ctx) => {
@@ -136,7 +127,6 @@ export async function startTelegramBot(): Promise<void> {
     await ctx.reply(`Your Telegram user ID is: ${ctx.from.id}`);
   });
 
-
   ////Plan the workflow
   bot.command("plan", async (ctx) => {
     if (!isOwner(ctx.from?.id)) {
@@ -150,8 +140,8 @@ export async function startTelegramBot(): Promise<void> {
       ctx.message && "text" in ctx.message ? ctx.message.text : "";
 
     const rawRequest = messageText
-    .replace(/^\/plan(?:@\w+)?\s*/i, "")
-    .trim();
+      .replace(/^\/plan(?:@\w+)?\s*/i, "")
+      .trim();
 
     const requestLines = rawRequest.split(/\r?\n/);
     const workspaceLine = requestLines.find((line) =>
@@ -159,8 +149,8 @@ export async function startTelegramBot(): Promise<void> {
     );
 
     const rawWorkspacePath = workspaceLine
-  ? workspaceLine.replace(/^workspace\s*:/i, "").trim()
-  : process.cwd();
+      ? workspaceLine.replace(/^workspace\s*:/i, "").trim()
+      : process.cwd();
 
     if (!rawWorkspacePath) {
       await ctx.reply("Please provide a workspace path.");
@@ -197,11 +187,6 @@ export async function startTelegramBot(): Promise<void> {
       return;
     }
 
-    if (workspaceLine && !workspacePath) {
-      await ctx.reply("Please provide a valid workspace path.");
-      return;
-    }
-
     const statusMessage = await ctx.reply("Generating your plan...");
 
     try {
@@ -212,8 +197,15 @@ export async function startTelegramBot(): Promise<void> {
         planner,
         chatId: ctx.chat.id,
         running: false,
-         workspacePath,
+        workspacePath,
+        expires: Date.now() + approvalMs,
+        controller: new AbortController(),
       });
+
+      setTimeout(() => {
+        const entry = activePlans.get(plan.id);
+        if (entry && !entry.running) activePlans.delete(plan.id);
+      }, approvalMs).unref();
 
       const stepsText = plan.steps
         .map(
@@ -223,16 +215,17 @@ export async function startTelegramBot(): Promise<void> {
         )
         .join("\n\n");
 
+      const proposal = `Plan ${plan.id}\nGoal: ${goal}\nWorkspace: ${workspacePath}\n\n${stepsText}`;
+      if (proposal.length > 3900) {
+        await ctx.telegram.sendDocument(ctx.chat.id, {
+          source: Buffer.from(proposal), filename: "kyro-plan.txt",
+        });
+      }
       await ctx.telegram.editMessageText(
         ctx.chat.id,
         statusMessage.message_id,
         undefined,
-        (
-         `Goal: ${goal}\n` +
-          `Workspace: ${workspacePath}\n\n` +
-          `Generated plan:\n\n${stepsText}\n\n` +
-          "Approve this plan to begin execution."
-        ).slice(0, 3900),
+        proposal.length > 3900 ? "Review the attached plan " + plan.id : proposal,
         {
           reply_markup: {
             inline_keyboard: [
@@ -251,92 +244,51 @@ export async function startTelegramBot(): Promise<void> {
         },
       );
     } catch (error) {
-      await ctx.reply(
-        `Could not generate the plan: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
-      );
+      await ctx.reply("Could not generate or display the plan. Check provider and bot settings.");
     }
   });
 
+  bot.command("cancel", async ctx => {
+    if (!isOwner(ctx.from.id)) return ctx.reply("Access denied.");
+    const id = ctx.message.text.split(/\s+/)[1] ?? "";
+    const entry = activePlans.get(id);
+    if (!entry || entry.chatId !== ctx.chat.id) return ctx.reply("Use /cancel <plan ID>.");
+    entry.controller.abort(new Error("Cancelled by owner"));
+    if (!entry.running) activePlans.delete(id);
+    return ctx.reply("Cancellation requested.");
+  });
 
-  // decide the workflow o be executed
-  bot.action(/^plan:(approve|reject):(plan_\d+)$/, async (ctx) => {
-    if (!isOwner(ctx.from?.id)) {
-      await ctx.answerCbQuery("Access denied.");
-      return;
-    }
-
-    const decision = ctx.match[1];
-    const planId = ctx.match[2];
-
-    if (!decision || !planId) {
-    await ctx.answerCbQuery("Invalid callback data.");
-    return;
-    }
-
-    
+  bot.action(/^plan:(approve|reject):(plan_[a-f0-9-]+)$/, async ctx => {
+    const planId = ctx.match[2]!;
     const entry = activePlans.get(planId);
-
-    if (!entry) {
-      await ctx.answerCbQuery("This plan is no longer available.");
+    if (!isOwner(ctx.from.id) || !entry || entry.chatId !== ctx.chat?.id ||
+        entry.running || Date.now() >= entry.expires) {
+      await ctx.answerCbQuery("Plan unavailable or already handled.").catch(() => {});
       return;
     }
 
-    if (entry.running) {
-      await ctx.answerCbQuery("This plan is already running.");
-      return;
-    }
-
-    await ctx.answerCbQuery();
-
-    if (decision === "reject") {
+    // Consume the decision before any network I/O.
+    if (ctx.match[1] === "reject") {
       activePlans.delete(planId);
-      await ctx.editMessageText("Plan rejected. No steps were executed.");
+      await ctx.answerCbQuery("Plan rejected.").catch(() => {});
+      await ctx.editMessageText("Plan rejected. No steps were executed.").catch(() => {});
       return;
     }
-
-   entry.running = true;
-
-    await ctx.answerCbQuery("Plan approved.");
-
-    await ctx.editMessageText(
-      "Plan approved. Execution started. I'll send you the results.",
-    );
+    entry.running = true;
+    void ctx.answerCbQuery("Plan approved.").catch(() => {});
+    void ctx.editMessageText("Running. To stop, use /cancel " + planId).catch(() => {});
 
     // Run execution without blocking Telegram's callback handler.
     void (async () => {
       try {
-        if (fs.existsSync(entry.workspacePath)) {
-          if (!fs.statSync(entry.workspacePath).isDirectory()) {
-            throw new Error(
-              `Workspace path is not a directory: ${entry.workspacePath}`,
-            );
-          }
-          } else {
-            fs.mkdirSync(entry.workspacePath, { recursive: true });
-          }
-
-          console.log(
-          `[Telegram Planner] Workspace: ${entry.workspacePath}`,
-        );
-
+        entry.controller.signal.throwIfAborted();
+        fs.mkdirSync(entry.workspacePath, { recursive: true });
         const completedPlan = await entry.planner.runPlan(
           planId,
-          (actions) =>
-            requestActionApproval(bot, entry.chatId, actions),
-            entry.workspacePath,
+          (actions, signal) => requestActionApproval(bot, entry.chatId, actions, planId, entry.workspacePath, signal),
+          entry.workspacePath,
+          { signal: entry.controller.signal },
         );
-
-       console.log(
-          `\n[Telegram Planner] Plan ${planId} finished: ${completedPlan.status}`,
-           );
-
-        for (const step of completedPlan.steps) {
-          console.log(
-            `[Telegram Planner] ${step.id}: ${step.status} — ${step.description}`,
-          );
-         }  
 
         const summary = completedPlan.steps
           .map((step) => {
@@ -347,7 +299,7 @@ export async function startTelegramBot(): Promise<void> {
                   ? "❌"
                   : "⏭️";
 
-            return `${icon} ${step.id}: ${step.status}\n${step.description}`;
+            return `${icon} ${step.id}: ${step.status}\n${step.description}\n${step.error ?? step.result ?? ""}`;
           })
           .join("\n\n");
 
@@ -376,49 +328,26 @@ export async function startTelegramBot(): Promise<void> {
       console.error("Unexpected Planner background error:", error);
     });
 
-   
   });
 
- bot.action(/^action:(approve|reject):(a[a-z0-9]+)$/, async (ctx) => {
-  if (!isOwner(ctx.from?.id)) {
-    await ctx.answerCbQuery("Access denied.");
-    return;
-  }
-
-  const decision = ctx.match[1];
-  const requestId = ctx.match[2];
-
-  if (!decision || !requestId) {
-    await ctx.answerCbQuery("Invalid callback data.");
-    return;
-  }
-
-  const resolveApproval = pendingApprovals.get(requestId);
-
-  if (!resolveApproval) {
-    await ctx.answerCbQuery("This approval has expired.");
-    return;
-  }
-
-  // Acknowledge Telegram's callback before resuming execution.
-  try {
-    await ctx.answerCbQuery(
-      decision === "approve" ? "Actions approved." : "Actions rejected.",
-    );
-  } catch (error) {
-    console.warn("Could not acknowledge Telegram callback:", error);
-  }
-
-  pendingApprovals.delete(requestId);
-  resolveApproval(decision === "approve");
-});
+  bot.action(/^action:(approve|reject):([a-f0-9-]+)$/, async ctx => {
+    const pending = pendingApprovals.get(ctx.match[2]!);
+    if (!isOwner(ctx.from.id) || !pending || pending.chatId !== ctx.chat?.id ||
+        Date.now() >= pending.expires) {
+      await ctx.answerCbQuery("Approval unavailable.").catch(() => {});
+      return;
+    }
+    const approved = ctx.match[1] === "approve";
+    pending.decide(approved);
+    await ctx.answerCbQuery(approved ? "Approved." : "Rejected.").catch(() => {});
+  });
 
   bot.catch((error) => {
     console.error("Telegram bot error:", error);
   });
 
   await bot.launch();
-  console.log("xInamulClaw Telegram bot is running.");
+  console.log("KYRO Telegram bot is running.");
 
   process.once("SIGINT", () => bot.stop("SIGINT"));
   process.once("SIGTERM", () => bot.stop("SIGTERM"));
