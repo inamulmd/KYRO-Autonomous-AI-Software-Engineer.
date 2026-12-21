@@ -1,3 +1,4 @@
+import { RepositorySession } from "./repository/commands.js";
 import { repairProject } from "./repair/repair.js";
 import { createProject, type ProjectOptions } from "./project/create.js";
 import { parseProject } from "./project/template.js";
@@ -179,6 +180,19 @@ export async function startTelegramBot(store = new TaskStore()): Promise<void> {
   }
 
   const owner = (userId:number,chatId:number) => "telegram:"+userId+":"+chatId;
+  const repository = new RepositorySession();
+  bot.command("repo",async ctx=>{
+    if (!isOwner(ctx.from.id) || ctx.chat.type!=="private") return ctx.reply("Use the owner's private chat.");
+    const input=ctx.message.text.replace(/^\/repo(?:@\w+)?\s*/,"").trim();
+    const [query="",workspace,...extra]=input.split(/\r?\n/);
+    if (!workspace || !/^workspace:\s*/i.test(workspace) || extra.length) {
+      return ctx.reply("Use /repo map, /repo refs SYMBOL, /repo search TEXT or /repo CHANGE REQUEST. Add workspace: ABSOLUTE_PATH on the next line. Results go to Telegram.");
+    }
+    try {
+      const result=repository.inspect(workspace.replace(/^workspace:\s*/i,""),query);
+      for (let i=0;i<result.length;i+=3800) await ctx.reply(result.slice(i,i+3800));
+    } catch { return ctx.reply("Repository unavailable. Check the directory, permissions and query."); }
+  });
   const projects = new Map<string,{chat:number;controller:AbortController}>();
   bot.command(["new","repair"],async ctx=>{
     if (!isOwner(ctx.from.id)) return ctx.reply("Access denied.");
@@ -230,7 +244,7 @@ export async function startTelegramBot(store = new TaskStore()): Promise<void> {
         "/help - Show commands\n" +
         "/ping - Check the bot\n" +
         "/id - Show your Telegram user ID\n" +
-        "/new node-ts NAME PATH - Create and verify an HTTP project\n/repair PATH - Check and repair a trusted TypeScript project\n/plan <goal> - Generate and run a plan\n/cancel <plan ID> - Stop a plan\n/tasks - Saved tasks\n/task <plan ID> - Review task\n/resume <plan ID> - Resume paused or interrupted work\n/model help - Model settings\n/providers - Provider health",
+        "/new node-ts NAME PATH - Create and verify an HTTP project\n/repair PATH - Check and repair a trusted TypeScript project\n/repo - Inspect repository in private chat\n/plan <goal> - Generate and run a plan\n/cancel <plan ID> - Stop a plan\n/tasks - Saved tasks\n/task <plan ID> - Review task\n/resume <plan ID> - Resume paused or interrupted work\n/model help - Model settings\n/providers - Provider health",
     );
   });
 
@@ -241,7 +255,7 @@ export async function startTelegramBot(store = new TaskStore()): Promise<void> {
         "/help - Show commands\n" +
         "/ping - Check the bot\n" +
         "/id - Show your Telegram user ID\n" +
-        "/new node-ts NAME PATH - Create and verify an HTTP project\n/repair PATH - Check and repair a trusted TypeScript project\n/plan <goal> - Generate and run a plan\n/cancel <plan ID> - Stop a plan\n/tasks - Saved tasks\n/task <plan ID> - Review task\n/resume <plan ID> - Resume paused or interrupted work\n/model help - Model settings\n/providers - Provider health",
+        "/new node-ts NAME PATH - Create and verify an HTTP project\n/repair PATH - Check and repair a trusted TypeScript project\n/repo - Inspect repository in private chat\n/plan <goal> - Generate and run a plan\n/cancel <plan ID> - Stop a plan\n/tasks - Saved tasks\n/task <plan ID> - Review task\n/resume <plan ID> - Resume paused or interrupted work\n/model help - Model settings\n/providers - Provider health",
     );
   });
 

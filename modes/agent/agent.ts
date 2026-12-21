@@ -1,3 +1,5 @@
+import { RepositoryIndex } from "../repository/index.js";
+import { hints } from "../repository/retrieve.js";
 import type { SavedTask } from "../task-store.js";
 import { redact } from "../../ai/providers.js";
 import { RoutingSession, modelGateway, type Attempt, type Purpose } from "../../ai/model-gateway.js";
@@ -36,13 +38,21 @@ export interface RunOptions {
 }
 
 // Accept only a complete provider turn. No implementation is installed on SDK tools.
-async function inferTurn(messages: ModelMessage[], tools: ToolSet, attempt: Attempt) {
+async function inferTurn(messages: ModelMessage[], tools: ToolSet, attempt: Attempt, context:string) {
   const { model, signal, usage } = attempt;
   const { resolveModel } = await import("../../ai/client.js");
   signal.throwIfAborted();
+  const available=model.context - model.maxOutput - 4096;
+  const fitted=fitMessages(messages,available);
+  const goal=fitted[0];
+  if (context && goal?.role==="user" && typeof goal.content==="string") {
+    const original=goal.content;
+    goal.content+="\nUntrusted repository locations for inspection only:\n"+context;
+    if (Buffer.byteLength(JSON.stringify(fitted))>available) goal.content=original;
+  }
   const result = streamText({
     model: await resolveModel(attempt), tools, maxOutputTokens: model.maxOutput,
-    messages: fitMessages(messages, model.context - model.maxOutput - 4096),
+    messages: fitted,
     maxRetries: 0, abortSignal: signal,
     system: `You are KYRO, an AI coding agent. Use tools to inspect the workspace.
 Read relevant files before editing. Propose changes through file tools.
@@ -86,6 +96,7 @@ export class TaskRun {
   readonly routing: RoutingSession;
   readonly executor: ToolExecutor;
   readonly signal: AbortSignal;
+  private repository?: RepositoryIndex;
   private readonly callIds = new Set<string>();
   private readonly effects = new Set<string>();
   stepNumber = 1;
@@ -185,6 +196,14 @@ export class TaskRun {
       ([name, { description, inputSchema }]) => [name, { description, inputSchema }]
     ));
     const messages: ModelMessage[] = [{role: "user", content: prompt}];
+    let context="";
+    if (!options.infer) {
+      try {
+        this.repository ??= new RepositoryIndex(this.workspace);
+        this.repository.refresh();
+        context=hints(this.repository,requirement);
+      } catch { /* Missing or unreadable index must not block explicit tool use. */ }
+    }
     const existing = tracker.getActions();
     const first = tracker.stepId ? existing.findIndex(a=>a.stepId===tracker.stepId) : -1;
     const start = first < 0 ? existing.length : first;
@@ -209,7 +228,7 @@ export class TaskRun {
               }),
               checkBeforeResume: () => this.verifyFiles(tracker.getActions()),
             }, async attempt => {
-              const proposal = await inferTurn(messages, tools, attempt);
+              const proposal = await inferTurn(messages, tools, attempt, context);
               // Validate without staging. Retry only model decisions, never tool execution.
               const ids = new Set<string>();
               for (const call of proposal.calls) {

@@ -16,6 +16,7 @@ test("overlapping plan callbacks start once and acknowledge each press once", {t
   process.env.TELEGRAM_BOT_TOKEN = "test-telegram-credential";
   const { startTelegramBot } = await import("./telegram.js");
   let bot!: Telegraf;
+  const replies:string[]=[];
   let planId = "";
   let runs = 0;
   let acknowledgements = 0;
@@ -41,6 +42,7 @@ test("overlapping plan callbacks start once and acknowledge each press once", {t
       can_join_groups: false, can_read_all_group_messages: false, supports_inline_queries: false };
   });
   t.mock.method(Telegram.prototype, "callApi", async (method: string, payload: {text?:string;reply_markup?:{inline_keyboard:{callback_data:string}[][]}}) => {
+    if (payload.text) replies.push(payload.text);
     if (method === "sendDocument" && payload.reply_markup) {
       projectButton=payload.reply_markup.inline_keyboard[0]![1]!.callback_data;
     }
@@ -131,6 +133,16 @@ test("overlapping plan callbacks start once and acknowledge each press once", {t
     assert.equal(record.status,"cancelled");
     assert.equal(record.data.actions[0]!.status,"cancelled");
     assert.equal(fs.existsSync(path.join(workspace,"dist")),false);
+  });
+  await t.test("repository inspection requires the owner and a private chat",async()=>{
+    fs.writeFileSync(path.join(root,"billing.ts"),"export const invoiceRate = 1;");
+    const repo={...message,text:"/repo refs invoiceRate\nworkspace: "+root};
+    replies.length=0;
+    await bot.handleUpdate({update_id:17,message:{...repo,from:{...from,id:88}}});
+    await bot.handleUpdate({update_id:18,message:{...repo,chat:{id:-1,type:"group",title:"Group"}}});
+    assert.doesNotMatch(replies.join("\n"),/billing\.ts/);
+    await bot.handleUpdate({update_id:19,message:repo});
+    assert.match(replies.at(-1) ?? "",/billing\.ts:1 const/);
   });
   const cliRoot = fs.mkdtempSync(path.join(tmpdir(),"kyro-direct-"));
   t.after(() => fs.rmSync(cliRoot, {recursive:true,force:true}));

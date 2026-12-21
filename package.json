@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "main": "index.js",
   "scripts": {
-    "test": "node --import tsx --test modes/agent/test-shell-guard.ts modes/planner/test-execution.ts modes/test-telegram.ts modes/agent/test-runtime.ts ai/test-routing.ts ai/test-providers.ts modes/test-recovery.ts modes/project/test-project.ts modes/repair/test-repair.ts",
+    "test": "node --import tsx --test modes/agent/test-shell-guard.ts modes/planner/test-execution.ts modes/test-telegram.ts modes/agent/test-runtime.ts ai/test-routing.ts ai/test-providers.ts modes/test-recovery.ts modes/project/test-project.ts modes/repair/test-repair.ts modes/repository/test-repository.ts",
     "typecheck": "tsc --noEmit"
   },
   "keywords": [],
@@ -22,6 +22,7 @@
     "diff": "^9.0.0",
     "dotenv": "^18.0.4",
     "figlet": "^1.11.4",
+    "ignore": "7.0.18",
     "marked": "^15.0.12",
     "marked-terminal": "^7.3.0",
     "telegraf": "^4.16.3",

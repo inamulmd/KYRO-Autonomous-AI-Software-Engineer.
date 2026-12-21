@@ -7,7 +7,7 @@ A local TypeScript AI coding assistant with CLI and Telegram interfaces. It supp
 ## Features
 
 - **Task recovery** saves Agent and Planner progress locally and lets you review interrupted tasks before resuming.
-- **CLI modes:** new project, repair, chat, agent, and planner.
+- **CLI modes:** new project, repair, repository inspection, chat, agent, and planner.
 - **Planner:** generates a multi-step plan from a natural-language goal and tracks step dependencies and status.
 - **Agent tools:** inspect files and directories and stage file/folder changes.
 - **Approvals:** staged file changes and shell commands require approval before they are applied or run.
@@ -73,8 +73,9 @@ Choose **CLI**, **Telegram**, or **Exit** from the startup menu.
 
 ### CLI
 
-Choose **CLI**, then select `new`, `repair`, `chat`, `agent`, or `planner`.
+Choose **CLI**, then select `new`, `repair`, `repo`, `chat`, `agent`, or `planner`.
 
+- **repo** maps a project, finds references and ranks code and tests for a change request.
 - **repair** checks a trusted TypeScript application and proposes a correction when a check fails.
 - **new** creates and verifies a local Node.js and TypeScript HTTP application.
 
@@ -92,6 +93,7 @@ Available commands:
 - `/help` — show available commands.
 - `/ping` — check that the bot is online.
 - `/id` — show your numeric Telegram user ID.
+- `/repo map` shows the repository structure in the owner's private chat. Add `workspace: ABSOLUTE_PATH` on the next line.
 - `/plan <goal>` — generate and run a plan after approval.
 
 Example:
@@ -103,6 +105,28 @@ Example:
 Use `/cancel <plan ID>` to stop a pending or running plan. Plan and action approvals expire after five minutes. Use a private chat. Telegram receives the action details, including file contents for review. Large proposals are attached as text documents. Use the local CLI for private work.
 
 The bot first displays the proposed plan. Approving the plan starts execution; individual staged actions are shown with **Approve actions** and **Reject actions** buttons. Keep the terminal running while using the bot. The Agent and shell commands run on the machine hosting the Node.js process, not inside Telegram.
+
+## Inspect a repository
+
+Choose `repo` at the CLI mode prompt to enter an absolute project directory and a query. To inspect the current directory, enter any of these commands directly at that prompt.
+
+```text
+/repo map
+/repo search AbortSignal
+/repo refs repairProject
+/repo Change how repairProject verifies corrections
+```
+
+The CLI runs these searches locally without model calls. A change request returns ranked excerpts with paths and starting lines. KYRO measures the serialized sections against an 8,192-byte budget. The map shows project areas, dependencies and instruction files. JavaScript and TypeScript reference matches use identifier spelling and can include unrelated names.
+
+For Telegram, send the command in the configured owner's private chat with the directory on a second line. **Telegram receives the results, including source snippets.** Use the CLI for sensitive work.
+
+```text
+/repo refs calculateTax
+workspace: E:\Projects\My API
+```
+
+Agent and Planner steps may include up to 1,200 bytes of relevant paths, symbols and line numbers in model requests. File tools can still read additional content. The index is held in memory and refreshed for subsequent queries. See [Repository guide](docs/REPOSITORY.md) for exclusions, size limits, ranking and verification.
 
 ## Create a TypeScript application
 
@@ -141,7 +165,7 @@ Enter `repair` in the CLI or use the following command in the CLI or the authori
 **Only approve projects you trust.** KYRO runs project code with your operating system permissions. A temporary copy prevents stale build output from passing the check. It provides no security sandbox.
 
 1. Review and approve the baseline commands. KYRO copies the project inputs into a temporary directory under the project, compiles the source and runs the original Node.js tests. For a KYRO HTTP service it also checks the original three endpoint responses. Your existing `dist` directory is left alone.
-2. If a check fails, KYRO records the diagnostic and proposes one change at a time. It handles some compiler suggestions, missing returns and NodeNext configuration errors locally. For other source errors, the configured free model gateway may receive redacted source, tests and diagnostics. Use local-only routing for private projects. Missing dependencies can be restored with an approved `npm ci --ignore-scripts` only when the original KYRO manifest and lockfile match and `node_modules` is absent.
+2. If a check fails, KYRO records the diagnostic and proposes one change at a time. It handles some compiler suggestions, missing returns and NodeNext configuration errors locally. For other source errors, the configured free model gateway may receive diagnostics and ranked, redacted source and test excerpts. Retrieved sections have a separate 12,000-byte budget. A proposed replacement must match text included in the source excerpts. Use local-only routing for private projects. Missing dependencies can be restored with an approved `npm ci --ignore-scripts` only when the original KYRO manifest and lockfile match and `node_modules` is absent.
 3. Review the file, original contents, replacement and retest command. Rejection leaves that proposal unapplied. KYRO checks that the original inputs are unchanged before writing. It rebuilds in a fresh directory and reruns the checks after every approved correction.
 4. Use `/task ID` to review evidence. Ctrl+C in the CLI or `/cancel ID` in Telegram stops work. An interruption requires review and a new `/repair` run. Earlier approved changes remain on disk even if a later check fails. After successful repair, run `npm.cmd run build` to update your own compiled output.
 

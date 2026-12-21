@@ -71,6 +71,7 @@ function fixture() {
 test("01,03-06,12-15,22 independent SDK endpoints retain verified actions and use isolated credentials",async t=>{
   const {session,root,gateway}=setup(t);
   const {plan,planner}=fixture();
+  fs.writeFileSync(path.join(root,"done.ts"),'export const doneStatus = "PRIVATE_REPOSITORY_BODY";');
   const sent:{url:string;auth:string|null;body:string}[]=[];
   t.mock.method(globalThis,"fetch",async(url:string,init:RequestInit)=>{
     sent.push({url,auth:new Headers(init.headers).get("authorization"),body:String(init.body)});
@@ -90,6 +91,11 @@ test("01,03-06,12-15,22 independent SDK endpoints retain verified actions and us
   assert.deepEqual(sent.map(s=>s.url),providers.map(p=>registry.get(p)!.endpoint+"/chat/completions"));
   assert.deepEqual(sent.map(s=>s.auth),providers.map(p=>"Bearer "+process.env[registry.get(p)!.key!]));
   assert.deepEqual(sent.map(s=>JSON.parse(s.body).model),[primary.id,primary.id,gemini.id,groq.id]);
+  for (const s of sent) {
+    assert.match(s.body,/done\.ts doneStatus@1/);
+    assert.equal(s.body.match(/Untrusted repository locations/g)?.length,1);
+    assert.doesNotMatch(s.body,/PRIVATE_REPOSITORY_BODY/);
+  }
   for (const s of sent.slice(1)) {
     assert.match(s.body,/done.txt/);
     assert.match(s.body,/Verified 4 bytes/);

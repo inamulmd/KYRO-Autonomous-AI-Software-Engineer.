@@ -1,3 +1,5 @@
+import { RepositoryIndex } from "../repository/index.js";
+import { retrieve } from "../repository/retrieve.js";
 import { generateObject } from "ai";
 import { z } from "zod";
 import { resolveModel } from "../../ai/client.js";
@@ -54,13 +56,15 @@ function localFix(project:Workspace,report:Observation):Proposal|undefined {
 }
 
 async function modelFix(project:Workspace,report:Observation,routing:RoutingSession,signal:AbortSignal,history:string[]) {
-  const sources = [...project.files.entries()].filter(([file,body])=>editable(file,body));
-  const data = JSON.stringify({failure:report.failure,diagnostics:report.message,history,
-    sources,tests:project.testFiles.map(file=>[file,project.files.get(file)])},
+  const index=new RepositoryIndex(project.root);
+  index.refresh(project.files);
+  const context=retrieve(index,report.message,12_000);
+  const sources=context.sections.filter(s=>s.kind==="source" && editable(s.path,project.files.get(s.path)!));
+  if (!sources.length) throw new Error("No relevant editable files found in the repair budget");
+  const prompt=JSON.stringify({failure:report.failure,diagnostics:report.message,history,
+    sources,tests:context.sections.filter(s=>s.kind==="test")},
     (_key,value)=>typeof value==="string" ? redact(value) : value);
-  if (!sources.length || Buffer.byteLength(data)>80_000) throw new Error("Source context unavailable or too large for repair");
-  const prompt = redact(data);
-  return routing.request({purpose:"debug",structured:true,signal,minimumContext:Buffer.byteLength(prompt)+1500},
+  const fix = await routing.request({purpose:"debug",structured:true,signal,minimumContext:Buffer.byteLength(prompt)+1500},
     async attempt=>{
       const result = await generateObject({
         model:await resolveModel(attempt),schema:proposal,prompt,
@@ -73,6 +77,10 @@ async function modelFix(project:Workspace,report:Observation,routing:RoutingSess
       attempt.usage(result.usage);
       return result.object;
     });
+  if (!sources.some(s=>s.path===fix.file && s.text.includes(fix.before))) {
+    throw new Error("Repair target is outside editable implementation files or supplied excerpts");
+  }
+  return fix;
 }
 
 export async function diagnose(project:Workspace,report:Observation,routing:RoutingSession,signal:AbortSignal,history:string[]) {

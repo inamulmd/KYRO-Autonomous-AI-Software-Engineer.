@@ -1,3 +1,4 @@
+import { RepositorySession } from "./repository/commands.js";
 import { repairProject } from "./repair/repair.js";
 import { createProject } from "./project/create.js";
 import { parseProject, stack } from "./project/template.js";
@@ -60,11 +61,24 @@ async function runCLI(store: TaskStore) {
     }
   }
 
+  const repository = new RepositorySession();
   let mode;
   for (;;) {
-    mode = await text({ message: "Choose new, repair, chat, agent, planner, /tasks, /resume ID, /cancel ID or /providers", placeholder: "planner" });
+    mode = await text({ message: "Choose new, repair, repo, chat, agent, planner, /tasks, /resume ID, /cancel ID or /providers", placeholder: "planner" });
     if (typeof mode !== "string") return;
     const [command, id] = mode.trim().split(/\s+/);
+    if (command === "repo" || command === "/repo") {
+      try {
+        const root = id ? process.cwd() : await text({message:"Absolute project directory",initialValue:process.cwd()});
+        if (typeof root!=="string") continue;
+        const query = id ? mode.trim().replace(/^\/?repo\s+/,"") :
+          await text({message:"Change request, map, search TEXT or refs SYMBOL",placeholder:"map"});
+        if (typeof query==="string") console.log(repository.inspect(root,query));
+      } catch (error) {
+        console.error(error instanceof Error ? redact(error.message) : "Repository unavailable");
+      }
+      continue;
+    }
     if (command === "/repair" || command === "repair") {
       try {
         const dir = id ? mode.trim().replace(/^\/?repair\s+/,"") :

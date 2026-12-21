@@ -83,9 +83,15 @@ test("a real failing assertion drives an approved local implementation fix and b
 
 test("mocked SDK diagnosis gets compiler output and corrects a TypeScript type error",async t=>{
   const {root,options,store}=fixture(t,"const sum: number = String(a+b); return sum;");
+  fs.writeFileSync(path.join(root,"src/warehouse.ts"),"// PRIVATE_WAREHOUSE_CONTEXT\n"+
+    "// stale warehouse stock\n".repeat(4200)+"export const warehouseCapacity=100;\n");
   const {routing,calls}=model(t,{before:"String(a+b)",after:"a+b"});
   const result=await repairProject(root,{...options,routing});
   assert.match(calls[0]!,/TS2322/);
+  assert.match(calls[0]!,/src\/math\.ts/);
+  assert.match(calls[0]!,/test\/math\.test\.mjs/);
+  assert.doesNotMatch(calls[0]!,/PRIVATE_WAREHOUSE_CONTEXT|warehouseCapacity/);
+  assert.ok(Buffer.byteLength(calls[0]!)<20_000);
   assert.doesNotMatch(calls[0]!,/offline-repair-credential/);
   assert.equal(calls.length,1);
   assert.equal(store.inspect("cli",result.id).data.tokens,109);
@@ -107,6 +113,18 @@ test("refuse model proposals against original tests",async t=>{
   const {routing}=model(t,{file:"test/math.test.mjs",before:"7",after:"-1"});
   await assert.rejects(repairProject(root,{...options,routing}),/outside editable/);
   assert.equal(fs.readFileSync(suite,"utf8"),tests);
+});
+
+test("reject a proposal targeting an unrelated source outside the repair excerpts",async t=>{
+  const {root,options}=fixture(t,"const sum: number = String(a+b); return sum;");
+  const extra=path.join(root,"src/warehouse.ts");
+  const original="export const warehouseCapacity=100;";
+  fs.writeFileSync(extra,original);
+  const {routing,calls}=model(t,{file:"src/warehouse.ts",before:"100",after:"99"});
+  await assert.rejects(repairProject(root,{...options,routing}),/outside editable/);
+  assert.equal(calls.length,1);
+  assert.doesNotMatch(calls[0]!,/warehouseCapacity/);
+  assert.equal(fs.readFileSync(extra,"utf8"),original);
 });
 
 test("reject stale and rejected patches before writing",async t=>{

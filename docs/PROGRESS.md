@@ -1,6 +1,6 @@
 # KYRO engineering progress
 
-The latest milestone is [Phase 4](#phase-4--autonomous-debugging-and-repair). Phases 1B and 1C were pushed together as [1ba7296](https://github.com/inamulmd/KYRO-Autonomous-AI-Software-Engineer./commit/1ba72961e7d9b8c904ed9861c11d9af27acb1974). The GitHub main branch hash matched the local commit.
+The latest milestone is [Phase 5](#phase-5--repository-intelligence). Phases 1B and 1C were pushed together as [1ba7296](https://github.com/inamulmd/KYRO-Autonomous-AI-Software-Engineer./commit/1ba72961e7d9b8c904ed9861c11d9af27acb1974). The GitHub main branch hash matched the local commit.
 
 ## Milestone and objective
 
@@ -303,4 +303,54 @@ Live model quality, live Telegram delivery and unsupported test runners are **NO
 
 Estimated manual implementation and review effort is several developer days. Suggested commit is `feat: diagnose and repair TypeScript failures with approved retests`.
 
-Phase 4 is local. The next milestone is Phase 5, repository intelligence. Start by mapping source files and imports so a repair request can select relevant context in larger projects.
+Phase 4 was pushed to [7e13a67](https://github.com/inamulmd/KYRO-Autonomous-AI-Software-Engineer./commit/7e13a678c56d6151ddbbb9d51dda06b5ff3241ee). The local commit and GitHub main branch matched.
+
+## Phase 5 - Repository intelligence
+
+### Milestone, problem and product value
+
+Build a deterministic context engine for an unfamiliar project. Previously an Agent had to discover paths through individual tools, and model-assisted repairs included every eligible source and test until a size check stopped the request. Developers can now inspect likely implementation and test locations before asking for a change. A large unrelated file can stay out of a repair request.
+
+### Architecture and implementation
+
+The in-memory index belongs to a workspace. It reuses unchanged file records and rebuilds term and import relationships after changes. The ranker combines paths, declarations, test descriptions, text and direct dependencies. It selects excerpts within a serialized byte budget. Agent hints are optional and contain locations. Repair proposals must match a supplied excerpt. See the [repository guide](REPOSITORY.md) for data flow, dependency choices and limitations.
+
+### Files changed
+
+| Path | Responsibility |
+|---|---|
+| `modes/repository/index.ts` | Directory policy, scoped ignore rules, incremental records, search, references and reverse imports |
+| `modes/repository/syntax.ts` | TypeScript scanner, symbol positions, literal imports, module resolution and scanner progress guard |
+| `modes/repository/retrieve.ts` | Ranking, instructions, byte budgets, excerpts, hints and architecture summary |
+| `modes/repository/commands.ts` | Query parsing, workspace selection and bounded display |
+| `modes/cli.ts`, `modes/telegram.ts` | Local commands and private owner access |
+| `modes/agent/agent.ts` | Add location hints to a fitted request without changing stored history |
+| `modes/repair/diagnose.ts` | Select snapshot excerpts and constrain model proposals |
+| `modes/repository/test-repository.ts` | Prepared tasks, scanner regression, refresh, isolation and budgets |
+| `ai/test-providers.ts`, `modes/repair/test-repair.ts`, `modes/test-telegram.ts` | Outgoing hint and repair payloads, proposal rejection and chat access |
+| `package.json`, `package-lock.json` | Test integration and pinned ignore matcher |
+| `README.md`, `docs/REPOSITORY.md`, `docs/PROGRESS.md` | Operator instructions, project guide and milestone evidence |
+
+### Verification and acceptance
+
+**Local verification on Windows, 21 December 2026.** `npm.cmd run typecheck` passed. `npm.cmd test` passed 101 tests with zero failures, cancellations or skips. The run used offline fixtures, real local compilers, a loopback service and mocked remote endpoints.
+
+| Criterion | Result | Evidence |
+|---|---|---|
+| Retrieve implementation and test for prepared change requests | PASS | First two sections contained both expected paths on 6 of 6 requests in a temporary 16-file repository. Recall at two was 12/12. |
+| Stay within the defined retrieval budget | PASS | Peak 1,192 of 1,200 UTF-8 bytes including serialized metadata. Separate checks covered escaped and multibyte text and long lines. |
+| Refresh and isolate project data | PASS | Reuse, modification, deletion, nested ignore rules, links, scoped instructions and workspace switching exercised |
+| Find references and trace imports | PASS | Relative imports, require calls, declaration lines and identifier uses checked. A scanner stall on a standalone hash during a KYRO scan was fixed and covered by regression tests. |
+| Bound model context and preserve approval | PASS | A compiler failure sent the relevant pair without an unrelated 100 KB source. A proposed edit outside the supplied excerpts was rejected. Provider retries retained one set of hints with no source body. |
+| Limit Telegram inspection | PASS | Mocked private owner command succeeded. Another user and a group could not retrieve repository data. |
+| Live provider and Telegram behavior | NOT TESTED | Offline verification only |
+
+A local probe on KYRO before the documentation changes indexed 66 files and reused all 66 on refresh. Seven manual queries covered shell checks, repair, routing, recovery, project templates, indexing and Telegram. Two initially missed the expected test. Giving test descriptions and direct import links more weight produced seven complete pairs within 2,400 bytes each. These examples informed tuning and are separate from the synthetic benchmark.
+
+### Remaining risks, effort and progress
+
+Coverage on large or unrelated real projects is **NOT TESTED**. Lexical references can confuse scopes. Synchronous walks can delay responses, and size limits can omit relevant files. Redaction cannot guarantee secrecy. Model-assisted repairs still depend on the original repair workspace limits. Use the local CLI for private inspection.
+
+Estimated manual engineering and review effort is three to five developer days. The deterministic Phase 5 implementation is local. Suggested commit is `feat: rank repository context for agent tasks and repairs`.
+
+The next roadmap item is Phase 6, persistent project memory. Start with a workspace-scoped architecture decision carrying source, time and validity, then verify retrieval after restart and isolation in a second workspace.
