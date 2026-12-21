@@ -70,9 +70,27 @@ async function runCLI(store: TaskStore) {
   let mode;
   let workspace=process.cwd();
   for (;;) {
-    mode = await text({ message: "Choose new, repair, spec, repo, git, memory, chat, agent, planner, /changes ID, /rollback ID, /tasks, /resume ID, /cancel ID or /providers", placeholder: "planner" });
+    mode = await text({ message: "Choose new, repair, browser, spec, repo, git, memory, chat, agent, planner, /changes ID, /rollback ID, /tasks, /resume ID, /cancel ID or /providers", placeholder: "planner" });
     if (typeof mode !== "string") return;
     const [command, id] = mode.trim().split(/\s+/);
+    if (command==="browser" || command==="/browser") {
+      try {
+        const choice=id ? mode.trim().replace(/^\/?browser\s+/,"") :
+          await text({message:"Absolute static site directory with kyro.browser.json, or demo"});
+        if (typeof choice!=="string" || !choice.trim()) continue;
+        const {verifyBrowser}=await import("./browser/verify.js");
+        const root=choice==="demo" ? (await import("./browser/demo.js")).createBrowserDemo() : choice;
+        console.log("Browser workspace",root);
+        const result=await withCancellation(signal=>verifyBrowser(root,{
+          store,owner:"cli",signal,approve:approveCLI,
+          notify:(task,stage)=>console.log(task,stage),
+        }));
+        console.log("Browser checks passed. Screenshots and reports saved in",result.directory);
+      } catch (error) {
+        console.error(error instanceof Error ? redact(error.message) : "Browser verification stopped");
+      }
+      continue;
+    }
     if (command==="git" || command==="/git" || command==="/changes" || command==="/rollback") {
       try {
         if (command==="/changes" || command==="/rollback") {

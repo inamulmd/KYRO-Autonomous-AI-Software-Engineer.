@@ -33,7 +33,7 @@ const action = z.object({
 const deadlines = z.array(z.tuple([z.string(),count]));
 const snapshot = z.object({
   specification: specificationSchema.optional(),
-  kind: z.enum(["plan","project","repair"]).default("plan"),
+  kind: z.enum(["plan","project","repair","browser"]).default("plan"),
   version: z.literal(1), id: z.string(), goal: z.string(), workspace: z.string(),
   identity: z.string(), created: count, steps: z.array(step).min(1), actions: z.array(action),
   deadline: count, turns: count, tools: count, maxTurns: count, maxTools: count,
@@ -80,7 +80,7 @@ export class TaskStore {
   private readonly db: DatabaseSync;
   readonly memory: ProjectMemory;
 
-  constructor(directory = path.join(homedir(), ".kyro")) {
+  constructor(readonly directory = path.join(homedir(), ".kyro")) {
     mkdirSync(directory, {recursive:true, mode:0o700});
     this.db = new DatabaseSync(path.join(directory, "tasks.sqlite"));
     this.db.exec(`
@@ -120,7 +120,7 @@ export class TaskStore {
         (data.specification.parent ? " | previous "+data.specification.parent : ""),
         data.specification.product,data.specification.design,trace(data.specification,data.steps,data.actions)] : []),
       "Model requests "+data.requests+" | turns "+data.turns+" | tools "+data.tools,
-      ...data.steps.map(s=>s.status+" | "+s.description+(data.kind==="repair" || data.specification ? " | "+(s.error ?? s.result ?? "") : "")),
+      ...data.steps.map(s=>s.status+" | "+s.description+(data.kind==="repair" || data.kind==="browser" || data.specification ? " | "+(s.error ?? s.result ?? "") : "")),
       ...data.actions.map(a=>[a.status,a.type,a.path,a.userApproved ? "approved" : "",a.evidence].filter(Boolean).join(" | ")),
     ].join("\n"));
   }
@@ -142,6 +142,9 @@ export class TaskStore {
 
   recover(owner: string, id: string): Recovery {
     const item = this.inspect(owner,id);
+    if (item.status === "needs_review" && item.data.kind==="browser") {
+      throw new Error("Interrupted browser check. Review the workspace and run /browser again.");
+    }
     if (item.status === "needs_review" && item.data.kind==="repair") {
       throw new Error("Interrupted repair. Review changes and run a fresh check with /repair.");
     }

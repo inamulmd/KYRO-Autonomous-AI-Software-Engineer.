@@ -262,16 +262,19 @@ export async function startTelegramBot(store = new TaskStore()): Promise<void> {
     } catch { return ctx.reply("Repository unavailable. Check the directory, permissions and query."); }
   });
   const projects = new Map<string,{chat:number;controller:AbortController}>();
-  bot.command(["new","repair"],async ctx=>{
+  bot.command(["new","repair","browser"],async ctx=>{
     if (!isOwner(ctx.from.id)) return ctx.reply("Access denied.");
     const chat = ctx.chat.id;
     const input = ctx.message.text;
     if (redact(input)!==input) return ctx.reply("Remove credentials from the request.");
+    const browser=/^\/browser(?:@\w+)?(?:\s|$)/.test(input);
+    if (browser && ctx.chat.type!=="private") return ctx.reply("Use the owner's private chat.");
     const repair = /^\/repair(?:@\w+)?(?:\s|$)/.test(input);
-    const dir = input.replace(/^\/repair(?:@\w+)?\s*/,"").trim();
+    const dir = input.replace(/^\/(?:browser|repair)(?:@\w+)?\s*/,"").trim();
+    if (browser && !dir) return ctx.reply("Use /browser ABSOLUTE_PATH with a trusted static site and kyro.browser.json.");
     if (repair && !dir) return ctx.reply("Use /repair E:\\Projects\\my-api");
     let request;
-    try { request = repair ? undefined : parseProject(input); }
+    try { request = repair || browser ? undefined : parseProject(input); }
     catch { return ctx.reply("Use /new node-ts my-api E:\\Projects\\my-api"); }
 
     const controller = new AbortController();
@@ -286,11 +289,12 @@ export async function startTelegramBot(store = new TaskStore()): Promise<void> {
         void bot.telegram.sendMessage(chat,stage+"\n/cancel "+id).catch(()=>{});
       },
     };
-    const execution = request ? createProject(request,options) : repairProject(dir,{...options,routing:session(chat)});
-    const label = repair ? "Repair" : "Project setup";
+    const execution = browser ? import("./browser/verify.js").then(({verifyBrowser})=>verifyBrowser(dir,options)) :
+      request ? createProject(request,options) : repairProject(dir,{...options,routing:session(chat)});
+    const label = browser ? "Browser check" : repair ? "Repair" : "Project setup";
     void execution.then(result=>bot.telegram.sendMessage(chat,
-      "Project verified in "+result.directory+"\n"+result.evidence+
-        (repair ? "\nRebuild the project to refresh your dist directory." : "\nRun npm start in the project to serve it again.")),
+      (browser ? "Browser checks passed. Local evidence in " : "Project verified in ")+result.directory+"\n"+result.evidence+
+        (browser ? "" : repair ? "\nRebuild the project to refresh your dist directory." : "\nRun npm start in the project to serve it again.")),
       error=>bot.telegram.sendMessage(chat,controller.signal.aborted ? label+" cancelled." :
         label+" stopped. "+(error instanceof Error ? redact(error.message).split("\n")[0] : "Check the destination.")))
       .catch(()=>console.error("Project result delivery failed"))
@@ -312,7 +316,7 @@ export async function startTelegramBot(store = new TaskStore()): Promise<void> {
         "/help - Show commands\n" +
         "/ping - Check the bot\n" +
         "/id - Show your Telegram user ID\n" +
-        "/new node-ts NAME PATH - Create and verify an HTTP project\n/repair PATH - Check and repair a trusted TypeScript project\n/memory - Manage workspace notes in private chat\n/git - Review Git status and diffs\n/changes ID - Review KYRO file changes\n/rollback ID PATH - Review a reverse diff\n/repo - Inspect repository in private chat\n/spec <goal> - Review a feature specification in private chat\n/revise ID feedback - Revise a draft\n/replan ID feedback - Replan after a failed check\n/plan <goal> - Generate and run a plan\n/cancel <plan ID> - Stop a plan\n/tasks - Saved tasks\n/task <plan ID> - Review task\n/resume <plan ID> - Resume paused or interrupted work\n/model help - Model settings\n/providers - Provider health",
+        "/new node-ts NAME PATH - Create and verify an HTTP project\n/repair PATH - Check and repair a trusted TypeScript project\n/browser PATH - Check a static site from private chat\n/memory - Manage workspace notes in private chat\n/git - Review Git status and diffs\n/changes ID - Review KYRO file changes\n/rollback ID PATH - Review a reverse diff\n/repo - Inspect repository in private chat\n/spec <goal> - Review a feature specification in private chat\n/revise ID feedback - Revise a draft\n/replan ID feedback - Replan after a failed check\n/plan <goal> - Generate and run a plan\n/cancel <plan ID> - Stop a plan\n/tasks - Saved tasks\n/task <plan ID> - Review task\n/resume <plan ID> - Resume paused or interrupted work\n/model help - Model settings\n/providers - Provider health",
     );
   });
 
@@ -323,7 +327,7 @@ export async function startTelegramBot(store = new TaskStore()): Promise<void> {
         "/help - Show commands\n" +
         "/ping - Check the bot\n" +
         "/id - Show your Telegram user ID\n" +
-        "/new node-ts NAME PATH - Create and verify an HTTP project\n/repair PATH - Check and repair a trusted TypeScript project\n/git - Review Git status and diffs\n/changes ID - Review KYRO file changes\n/rollback ID PATH - Review a reverse diff\n/repo - Inspect repository in private chat\n/spec <goal> - Review a feature specification in private chat\n/revise ID feedback - Revise a draft\n/replan ID feedback - Replan after a failed check\n/plan <goal> - Generate and run a plan\n/cancel <plan ID> - Stop a plan\n/tasks - Saved tasks\n/task <plan ID> - Review task\n/resume <plan ID> - Resume paused or interrupted work\n/model help - Model settings\n/providers - Provider health",
+        "/new node-ts NAME PATH - Create and verify an HTTP project\n/repair PATH - Check and repair a trusted TypeScript project\n/browser PATH - Check a static site from private chat\n/git - Review Git status and diffs\n/changes ID - Review KYRO file changes\n/rollback ID PATH - Review a reverse diff\n/repo - Inspect repository in private chat\n/spec <goal> - Review a feature specification in private chat\n/revise ID feedback - Revise a draft\n/replan ID feedback - Replan after a failed check\n/plan <goal> - Generate and run a plan\n/cancel <plan ID> - Stop a plan\n/tasks - Saved tasks\n/task <plan ID> - Review task\n/resume <plan ID> - Resume paused or interrupted work\n/model help - Model settings\n/providers - Provider health",
     );
   });
 

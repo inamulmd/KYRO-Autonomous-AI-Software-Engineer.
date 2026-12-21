@@ -7,7 +7,7 @@ A local TypeScript AI coding assistant with CLI and Telegram interfaces. It supp
 ## Features
 
 - **Task recovery** saves Agent and Planner progress locally and lets you review interrupted tasks before resuming.
-- **CLI modes:** new project, repair, specification, repository inspection, Git review, memory, chat, agent, and planner.
+- **CLI modes:** new project, repair, browser verification, specification, repository inspection, Git review, memory, chat, agent, and planner.
 - **Planner:** generates a multi-step plan from a natural-language goal and tracks step dependencies and status.
 - **Agent tools:** inspect files and directories and stage file/folder changes.
 - **Approvals:** staged file changes and shell commands require approval before they are applied or run.
@@ -73,8 +73,9 @@ Choose **CLI**, **Telegram**, or **Exit** from the startup menu.
 
 ### CLI
 
-Choose **CLI**, then select `new`, `repair`, `spec`, `repo`, `git`, `memory`, `chat`, `agent`, or `planner`.
+Choose **CLI**, then select `new`, `repair`, `browser`, `spec`, `repo`, `git`, `memory`, `chat`, `agent`, or `planner`.
 
+- **browser** runs a local site through a desktop and mobile flow. Enter `browser demo` to try the [bouquet form](#verify-a-browser-flow).
 - **spec** prepares a reviewable feature specification with requirements, target files and acceptance tests.
 - **git** inspects Git changes, branches and worktrees. Use `/changes ID` or `/rollback ID` for a completed task.
 - **memory** saves and reviews project notes for later Agent and Planner tasks.
@@ -96,6 +97,7 @@ Available commands:
 - `/help` — show available commands.
 - `/ping` — check that the bot is online.
 - `/id` — show your numeric Telegram user ID.
+- `/browser ABSOLUTE_PATH` checks a trusted static site on the bot host in the owner's private chat.
 - `/memory help` explains private project notes and workspace selection.
 - `/repo map` shows the repository structure in the owner's private chat. Add `workspace: ABSOLUTE_PATH` on the next line.
 - `/git status`, `/git branches` and `/git diff PATH` inspect a Git repository. Add `workspace: ABSOLUTE_PATH` on the next line.
@@ -112,6 +114,41 @@ Example:
 Use `/cancel <plan ID>` to stop a pending or running plan. Plan and action approvals expire after five minutes. Use a private chat. Telegram receives the action details, including file contents for review. Large proposals are attached as text documents. Use the local CLI for private work.
 
 The bot first displays the proposed plan. Approving the plan starts execution; individual staged actions are shown with **Approve actions** and **Reject actions** buttons. Keep the terminal running while using the bot. The Agent and shell commands run on the machine hosting the Node.js process, not inside Telegram.
+
+## Verify a browser flow
+
+Install the matching Chromium headless shell once after installing dependencies. Then start KYRO.
+
+```powershell
+npx.cmd playwright install chromium --only-shell
+npx.cmd tsx index.ts wakeup
+```
+
+Choose **CLI** and enter `browser demo`. KYRO copies [Bud & Branch](examples/bouquet/) to a new temporary directory and gives the order card a fixed 640px width in the copy. No provider key is needed for the browser check.
+
+1. Review the file list, steps and evidence path. Approve to serve the listed files on loopback and run their JavaScript in Chromium.
+2. Check the first report. The form should extend 270px past the right edge at a viewport width of 390px.
+3. Review the separate CSS diff and retest request. If approved, KYRO caps the card at its container width and repeats the same steps in fresh desktop and mobile sessions. Both should display **All set, Mira!** with zero horizontal overflow.
+4. Open the reported directory under `~/.kyro/browser/<task-id>/`. Each completed round has a `report.json` and start and end PNGs for both viewports. Use `/changes ID` to review the edit and `/rollback ID` to undo it. The demo copy and evidence remain until you remove them.
+
+For your own site, use `browser E:\Projects\store` in the CLI or `/browser E:\Projects\store` in a private bot chat. Choose an absolute directory outside KYRO containing built static assets and a `kyro.browser.json` file like this one.
+
+```json
+{
+  "files": ["index.html", "style.css", "order.js"],
+  "steps": [
+    {"action": "goto", "path": "/"},
+    {"action": "inspect", "selector": "#order"},
+    {"action": "fill", "selector": "#name", "value": "Mira"},
+    {"action": "click", "selector": "#reserve"},
+    {"action": "expect", "selector": "#confirmation", "text": "All set, Mira!"}
+  ]
+}
+```
+
+List every required local asset. The first step must navigate to a listed path and the last must check visible text. Use CSS selectors and synthetic data. A page error, console error, failed request, HTTP error, failed step or horizontal overflow greater than one pixel fails the check. KYRO proposes at most one correction for a measured mobile overflow that matches a single fixed-width ID rule in a linked stylesheet. Other failures need manual review. An applied edit remains available for review if retesting fails. Use Ctrl+C or `/cancel ID` to stop. Restart interrupted checks with a fresh approval.
+
+**Privacy and scope.** Use trusted sites only. The preview uses a temporary loopback port and restricts requests to local GETs. It cannot run framework build scripts or exercise external services. The mobile check changes viewport size only. Password inputs and elements marked `data-kyro-private` are masked in screenshots. Other visible data, paths and diagnostics can remain in local evidence. Telegram receives approval details, form values, diffs and summaries. Screenshots stay local. Use the CLI for private projects.
 
 ## Review Git and undo KYRO file changes
 
@@ -355,6 +392,8 @@ From PowerShell, run the offline regression suite and strict TypeScript checks.
 npm.cmd test
 npm.cmd run typecheck
 ```
+
+Run `npm.cmd run test:browser` separately for the three Chromium integration tests after [installing the browser](#verify-a-browser-flow). The default suite checks the manifest, preview server, repair selection and approvals without launching Chromium.
 
 These checks need no real provider credentials or Telegram connection. The suite uses temporary workspaces, local shell fixtures, simulated model turns and mocked provider responses. Git tests use local temporary repositories and worktrees without contacting a remote. The project test runs a real offline npm install and a short-lived loopback server. It needs the packages from KYRO's lockfile in the npm cache. Run `npm.cmd ci` in a fresh checkout to install dependencies and populate the cache. The separate scripts `modes/planner/test-agent-step.ts` and `modes/planner/test-agent-approval.ts` call live inference and are excluded.
 

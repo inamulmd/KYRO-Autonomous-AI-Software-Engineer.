@@ -1,6 +1,6 @@
 # KYRO engineering progress
 
-The latest milestone is [Phase 8](#phase-8--git-integration-and-code-review). Phases 1B and 1C were pushed together as [1ba7296](https://github.com/inamulmd/KYRO-Autonomous-AI-Software-Engineer./commit/1ba72961e7d9b8c904ed9861c11d9af27acb1974). The GitHub main branch hash matched the local commit.
+The latest milestone is [Phase 9](#phase-9--browser-automation-and-visual-verification). Phases 1B and 1C were pushed together as [1ba7296](https://github.com/inamulmd/KYRO-Autonomous-AI-Software-Engineer./commit/1ba72961e7d9b8c904ed9861c11d9af27acb1974). The GitHub main branch hash matched the local commit.
 
 ## Milestone and objective
 
@@ -515,6 +515,59 @@ The first full run passed 122 of 124 tests. The offline npm install and provider
 
 Checkpoints store prior text in plaintext. Protect the local database. Secret filtering is heuristic. File rollback cannot undo shell effects or dependency installation. A late filesystem error can leave a partially restored selection. Review the remaining changes before retrying. Git operations require a trusted repository. The current branch controls cover listing and local creation. Switching and deleting existing branches are outside this workflow.
 
-Estimated manual engineering and review effort is four to six developer days. Suggested commit is `feat: review Git changes and selectively roll back approved KYRO file edits`.
+Estimated manual engineering and review effort is four to six developer days. Phase 8 was pushed to [KYRO main at dee84f3](https://github.com/inamulmd/KYRO-Autonomous-AI-Software-Engineer./commit/dee84f37a33a4454d8dfd2c14b6cacef98593884). The local commit matched `git ls-remote kyro refs/heads/main`.
 
-The next milestone is Phase 9, browser automation and visual verification. Begin with an isolated local application and verify a user-visible defect before and after a repair.
+## Phase 9 - Browser automation and visual verification
+
+Verified locally on Windows, 21 December 2026. The objective was to reproduce a visible defect, repair it after review and verify the original user flow at both viewport sizes.
+
+### Problem and product value
+
+An HTTP check can succeed while the price is off screen and the order form is clipped. Developers can now see the affected element, review the proposed CSS diff and compare screenshots from the same interaction before and after the edit.
+
+### Architecture and implementation
+
+1. Build a snapshot from a strict manifest in a trusted static site outside KYRO. Limit the manifest to 32 KiB, the flow to 24 steps and the assets to 80 files, 2 MiB each and 12 MiB total. Check file identities and compare approved bytes before use. Only the listed assets enter the preview.
+2. Review the planned execution, then start a temporary HTTP server on 127.0.0.1. Each request requires a per-run header. Use fresh Chromium contexts at 1280 by 800 and 390 by 844. Restrict browser requests to local GETs, block service workers and WebSockets, and close the browser and server on exit.
+3. Navigate, measure the card, fill the form, click and verify visible confirmation text. Collect errors and inspect horizontal overflow after each step. Store JSON and masked screenshots locally. A completed interaction can still fail the layout check.
+4. For isolated mobile overflow, match the rendered border box to a simple ID rule in a linked stylesheet. Offer one width correction when the declaration is unambiguous. Approval covers the displayed diff and another run of both viewports. Recheck inputs after approval. Store the previous text for Phase 8 rollback. Keep the original flow unchanged. Stop if the second round fails.
+
+**Dependency decision.** The existing HTTP client lacks a rendering engine and DOM. A separate WebDriver service would add driver setup. Playwright 1.66.0 provides Chromium control, request interception, selectors and PNG capture through the existing Node process. The lockfile pins Playwright and its core package. The matching browser binary takes additional disk space and needs updating with Playwright. Browser startup adds time and memory use. KYRO imports it on demand and keeps real rendering checks in a separate test command. This workstation already had the matching browser in its cache.
+
+### Files changed
+
+| Paths | Responsibility |
+|---|---|
+| `modes/browser/site.ts` | Asset and flow validation, snapshot comparison and loopback preview |
+| `modes/browser/inspect.ts` | Chromium lifecycle, actions, geometry, errors and local evidence |
+| `modes/browser/verify.ts` | Task journal, two approvals, CSS selection, execution and retest |
+| `modes/browser/demo.ts` | Introduce the reproducible defect in a temporary copy |
+| `examples/bouquet/index.html`, `examples/bouquet/style.css`, `examples/bouquet/order.js`, `examples/bouquet/kyro.browser.json` | Responsive order form, illustration, reservation behavior and five-step flow |
+| `modes/cli.ts`, `modes/telegram.ts`, `modes/task-store.ts` | Commands, private chat ownership, cancellation, browser task history and interrupted-run guidance |
+| `modes/browser/test-site.ts`, `modes/browser/test-browser.ts`, `modes/test-telegram.ts` | Offline validation, real browser checks and mocked bot access controls |
+| `package.json`, `package-lock.json` | Runtime dependency and test commands |
+| `README.md`, `docs/REPOSITORY.md`, `docs/PROGRESS.md` | Setup, commands, data handling, source map and observed results |
+
+### Verification and acceptance
+
+`npm.cmd run typecheck` passed. `npm.cmd test` passed 129 tests. `npm.cmd run test:browser` passed three real Chromium integration tests. Both suites had zero skips, failures and cancellations. `node --import tsx --test modes/test-telegram.ts` also passed all eight tests in isolation.
+
+A separate `node --import tsx --input-type=module` smoke run called `createBrowserDemo` and `verifyBrowser` with an isolated store and scripted approvals for the disposable copy. Visual inspection confirmed that the missing price and clipped form became fully visible. The final screenshot showed the requested confirmation.
+
+| Criterion | Status | Evidence |
+|---|---|---|
+| Create a reproducible UI defect | PASS | Each new demo sets a 640px card in a container with 350px available on mobile. The responsive source remains unchanged. |
+| Start a preview and detect the defect | PASS | Both sessions completed five steps. Desktop passed. Mobile measured 270px of horizontal overflow and identified `#order`. |
+| Correct the cause after review | PASS | A separate approval changed only `style.css` to use `min(100%, 640px)`. Declining preserved the original bytes. Rollback restored them after an accepted change. |
+| Verify the repaired flow | PASS | The card measured 350px on mobile and 640px on desktop. Both sessions reported zero overflow and displayed `All set, Mira!`. A subsequent run proposed no changes. |
+| Detect independent failures | PASS | A console error, a missing asset with HTTP 404 and incorrect expected text were reported for both viewports. |
+| Protect approval and cancellation | PASS | Changed inputs blocked launch. Mock Telegram tests denied group and other-user requests and cancelled before any evidence was written. |
+| Live Telegram delivery, other operating systems and physical mobile devices | NOT TESTED | Windows, mocked Telegram transport and Chromium viewport emulation only |
+
+### Remaining risks, effort and progress
+
+Use trusted static sites with synthetic data. These controls do not isolate hostile code. Screenshots may retain visible information outside masked elements. Diagnostics and review contents can reach Telegram. Evidence and demo copies require manual cleanup. The server has no application backend and runs no framework scripts. Checks cover declared steps and horizontal overflow at two widths. They can miss visual defects such as overlapping text and delayed page changes. Inspect the workspace after an interrupted retest because an approved patch may already be on disk.
+
+Estimated manual engineering and review effort is four to six developer days. Phase 9 meets the local demo acceptance criteria. The commit message is `feat: verify local browser flows and retest approved responsive CSS fixes`.
+
+Phase 10 covers the intelligent model gateway. Start by mapping the existing Phase 1B and 1C routing tests to the gateway criteria. Replay one prepared tool workflow against two compatible provider fixtures and verify that a rate limit respects the workspace's provider permissions.

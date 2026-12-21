@@ -1,3 +1,4 @@
+import { createBrowserDemo } from "./browser/demo.js";
 import { TaskStore } from "./task-store.js";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -17,6 +18,9 @@ test("overlapping plan callbacks start once and acknowledge each press once", {t
   const { startTelegramBot } = await import("./telegram.js");
   let bot!: Telegraf;
   const replies:string[]=[];
+  let shown!:()=>void, cancelledBrowser!:()=>void;
+  const review=new Promise<void>(resolve=>{shown=resolve;});
+  const stoppedBrowser=new Promise<void>(resolve=>{cancelledBrowser=resolve;});
   let restored!:()=>void;
   const rolledBack=new Promise<void>(resolve=>{restored=resolve;});
   let planId = "";
@@ -45,6 +49,8 @@ test("overlapping plan callbacks start once and acknowledge each press once", {t
   });
   t.mock.method(Telegram.prototype, "callApi", async (method: string, payload: {text?:string;reply_markup?:{inline_keyboard:{callback_data:string}[][]}}) => {
     if (payload.text) replies.push(payload.text);
+    if (payload.text?.includes("headless Chromium") && payload.reply_markup) shown();
+    if (payload.text==="Browser check cancelled.") cancelledBrowser();
     if (payload.text==="Restored a.txt") restored();
     if (method === "sendDocument" && payload.reply_markup) {
       projectButton=payload.reply_markup.inline_keyboard[0]![1]!.callback_data;
@@ -217,5 +223,23 @@ test("overlapping plan callbacks start once and acknowledge each press once", {t
     await pressAction(35);
     await rolledBack;
     assert.equal(fs.existsSync(path.join(root,"a.txt")),false);
+  });
+  await t.test("browser verification requires a private owner and can be cancelled before launch",async()=>{
+    const dir=createBrowserDemo(root);
+    const command={...message,text:"/browser "+dir,entities:[{type:"bot_command" as const,offset:0,length:8}]};
+    await bot.handleUpdate({update_id:36,message:{...command,chat:{id:-1,type:"group",title:"Group"}}});
+    assert.match(replies.at(-1) ?? "",/private chat/);
+    await bot.handleUpdate({update_id:37,message:{...command,from:{...from,id:88}}});
+    assert.equal(replies.at(-1),"Access denied.");
+    await bot.handleUpdate({update_id:38,message:command});
+    await review;
+    const owner="telegram:42:23";
+    const item=store.list(owner).find(t=>t.id.startsWith("browser_"))!;
+    assert.equal(item.status,"in_progress");
+    await bot.handleUpdate({update_id:39,message:{...message,text:"/cancel "+item.id,
+      entities:[{type:"bot_command" as const,offset:0,length:7}]}});
+    await stoppedBrowser;
+    assert.equal(store.inspect(owner,item.id).status,"cancelled");
+    assert.equal(fs.existsSync(path.join(state,"browser",item.id)),false);
   });
 });

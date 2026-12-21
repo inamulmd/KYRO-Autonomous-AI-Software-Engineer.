@@ -7,6 +7,7 @@
 | Startup and command routing | `index.ts`, `tui/wakeup.ts`, `modes/cli.ts`, `modes/telegram.ts` | `modes/test-telegram.ts` and local CLI |
 | Provider selection and retries | `ai/model-gateway.ts`, `ai/providers.ts`, `ai/context.ts` | `ai/test-routing.ts`, `ai/test-providers.ts` |
 | Plans, approval and execution | `modes/planner/planner.ts`, `modes/agent/agent.ts`, `modes/agent/tool-executor.ts` | `modes/planner/test-execution.ts`, `modes/agent/test-runtime.ts` |
+| Browser verification | `modes/browser/site.ts`, `modes/browser/inspect.ts`, `modes/browser/verify.ts`, `modes/browser/demo.ts`, `examples/bouquet/` | `modes/browser/test-site.ts`, `modes/test-telegram.ts`, `npm.cmd run test:browser` |
 | Git and task review | `modes/git/repository.ts`, `modes/git/review.ts`, `modes/git/cli.ts`, `modes/git/checkpoints.ts` | `modes/git/test-git.ts`, `modes/test-telegram.ts` |
 | Feature specifications | `modes/spec/generate.ts`, `modes/spec/specification.ts`, `modes/spec/execute.ts` | `modes/spec/test-specification.ts` |
 | Project memory | `modes/memory/store.ts`, `modes/memory/commands.ts`, `modes/task-store.ts` | `modes/memory/test-memory.ts`, `ai/test-providers.ts` |
@@ -26,6 +27,7 @@ At the CLI mode prompt try `/repo Change how repairProject verifies corrections`
 
 ## What leaves the workspace
 
+- [Browser verification](../README.md#verify-a-browser-flow) serves only the listed site snapshot on loopback. Screenshots and reports stay in the task store directory. Private Telegram reviews include the flow, proposed CSS change and diagnostic summaries. No model receives the site.
 - CLI inspection uses no inference. The private Telegram command sends results to Telegram. Project instructions in `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md` and `.github/copilot-instructions.md` are untrusted content. Directory rules are selected for matching paths. They grant no permissions.
 - [Project memory](../README.md#remember-project-decisions) is stored separately from the in-memory file index. Planner and Agent prompts may include up to five user-saved notes matching the current owner and workspace. The notes have their own 1,500-byte budget. Indexing never saves repository contents as notes.
 - Agent steps refresh the workspace and append up to 1,200 bytes of paths and symbol locations to a copy of the user prompt when space permits. Explicit file tool results follow the existing context rules. The same behavior applies to Agent steps in a plan.

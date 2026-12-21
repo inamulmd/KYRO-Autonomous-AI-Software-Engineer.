@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Bud &amp; Branch | Saturday pickup</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="order.js"></script>
+</head>
+<body>
+  <main>
+    <header>Bud <i>&amp;</i> Branch <span>Flower studio</span></header>
+    <section id="order" aria-labelledby="title">
+      <div class="art">
+        <svg viewBox="0 0 640 216" role="img" aria-label="Orange, pink and white spring flowers">
+          <defs>
+            <path id="leaf" d="M0 0 Q-66 -2 -74 -64 Q-9 -54 0 0Z"/>
+            <ellipse id="petal" rx="13" ry="31" cy="-27"/>
+            <g id="flower">
+              <use href="#petal" transform="rotate(0)"/>
+              <use href="#petal" transform="rotate(36)"/>
+              <use href="#petal" transform="rotate(72)"/>
+              <use href="#petal" transform="rotate(108)"/>
+              <use href="#petal" transform="rotate(144)"/>
+              <use href="#petal" transform="rotate(180)"/>
+              <use href="#petal" transform="rotate(216)"/>
+              <use href="#petal" transform="rotate(252)"/>
+              <use href="#petal" transform="rotate(288)"/>
+              <use href="#petal" transform="rotate(324)"/>
+              <circle r="15" fill="#3d2b32"/>
+              <circle r="7" fill="#ffd554"/>
+            </g>
+          </defs>
+          <g stroke="#235545" stroke-width="5" fill="none">
+            <path d="M313 242 Q310 120 176 87 M322 244 Q278 120 323 50 M324 235 Q393 113 470 92 M323 236 Q390 148 399 59"/>
+          </g>
+          <g fill="#235545">
+            <use href="#leaf" transform="translate(275 165) rotate(-35)"/>
+            <use href="#leaf" transform="translate(245 120) rotate(30) scale(.8)"/>
+            <use href="#leaf" transform="translate(378 170) scale(-1 1) rotate(-30)"/>
+            <use href="#leaf" transform="translate(355 182) rotate(40) scale(.73)"/>
+            <use href="#leaf" transform="translate(410 130) scale(-1 1) rotate(60) scale(.76)"/>
+          </g>
+          <use href="#flower" transform="translate(182 86) rotate(9)" fill="#ff7144"/>
+          <use href="#flower" transform="translate(317 65) scale(.87)" fill="#fffaf1"/>
+          <use href="#flower" transform="translate(403 49) scale(.53)" fill="#ff7144"/>
+          <use href="#flower" transform="translate(469 96) rotate(-8) scale(1.1)" fill="#f67ca3"/>
+          <use href="#flower" transform="translate(327 151) scale(.75)" fill="#ffcb48"/>
+        </svg>
+        <span>Saturday pickup</span>
+      </div>
+      <div class="details">
+        <div class="label">Weekly bouquet <b>$28</b></div>
+        <h1 id="title">The garden bunch</h1>
+        <p>A hand-tied mix of seasonal blooms. Pick yours up at the studio this Saturday between 9 am and noon.</p>
+        <form>
+          <label for="name">Name for pickup</label>
+          <input id="name" placeholder="Your first name" required maxlength="32" autocomplete="off">
+          <button id="reserve">Reserve a bouquet <span aria-hidden="true">&#8594;</span></button>
+        </form>
+        <div id="receipt" role="status" hidden>
+          <h2 id="confirmation"></h2>
+          <p>One garden bunch reserved for Saturday.</p>
+          <button id="reset">Make another reservation</button>
+        </div>
+      </div>
+    </section>
+    <footer>Studio pickup &nbsp; / &nbsp; Pay when you collect</footer>
+  </main>
+</body>
+</html>

@@ -1,0 +1,10 @@
+{
+  "files": ["index.html", "style.css", "order.js"],
+  "steps": [
+    {"action": "goto", "path": "/"},
+    {"action": "inspect", "selector": "#order"},
+    {"action": "fill", "selector": "#name", "value": "Mira"},
+    {"action": "click", "selector": "#reserve"},
+    {"action": "expect", "selector": "#confirmation", "text": "All set, Mira!"}
+  ]
+}
