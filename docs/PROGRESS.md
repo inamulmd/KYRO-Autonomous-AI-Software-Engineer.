@@ -1,6 +1,6 @@
 # KYRO engineering progress
 
-The latest milestone is [Phase 3](#phase-3--project-creation). Phases 1B and 1C were pushed together as [1ba7296](https://github.com/inamulmd/KYRO-Autonomous-AI-Software-Engineer./commit/1ba72961e7d9b8c904ed9861c11d9af27acb1974). The GitHub main branch hash matched the local commit.
+The latest milestone is [Phase 4](#phase-4--autonomous-debugging-and-repair). Phases 1B and 1C were pushed together as [1ba7296](https://github.com/inamulmd/KYRO-Autonomous-AI-Software-Engineer./commit/1ba72961e7d9b8c904ed9861c11d9af27acb1974). The GitHub main branch hash matched the local commit.
 
 ## Milestone and objective
 
@@ -251,8 +251,56 @@ The owner reviews a single immutable proposal covering the destination, six file
 
 ### Remaining risks and next step
 
-Live Telegram delivery, a cold registry download and other operating systems are **NOT TESTED**. The workflow uses the local Node.js installation, npm and a TypeScript 7 native compiler. It checks paths and fingerprints but cannot isolate arbitrary concurrent host changes. Partial work is preserved on failure. Additional stacks remain future work.
+Live Telegram delivery, a cold registry download and other operating systems are **NOT TESTED**. The workflow uses the local Node.js installation, npm and a TypeScript 7 native compiler. It checks paths and fingerprints but cannot isolate arbitrary concurrent host changes. Partial work is preserved on failure. Additional stacks remain future work. Phase 3 was pushed and verified on KYRO main as [25e15ee](https://github.com/inamulmd/KYRO-Autonomous-AI-Software-Engineer./commit/25e15ee483a81fbd7b8ba76a0afe401456487397).
 
 Estimated manual implementation and review effort is several developer days. Suggested commit is `feat: create and verify approved Node.js TypeScript projects`.
 
 The next roadmap milestone is Phase 4. Start with a bounded repair attempt for a reproducible compiler failure, then rebuild and verify the original response.
+
+## Phase 4 | Autonomous debugging and repair
+
+### Objective, problem and value
+
+Phase 3 could report a failed build or HTTP check. A developer still had to diagnose the failure and repeat the verification steps. The new `/repair` workflow captures a baseline, proposes a focused change for review and reruns the original checks with fresh build output. It targets the first supported stack, single-project Node.js and TypeScript applications.
+
+### Architecture and files
+
+| Files | Implementation |
+|---|---|
+| `modes/repair/workspace.ts`, `modes/project/destination.ts` | Validate the external workspace, identify implementation and test files, compare inputs and prepare temporary build copies |
+| `modes/repair/checks.ts`, `modes/project/runtime.ts` | Execute the pinned TypeScript compiler, collect Node test results, classify errors, capture startup diagnostics and verify HTTP behavior |
+| `modes/repair/diagnose.ts`, `ai/model-gateway.ts` | Local diagnoses and structured proposals from eligible models, with one exact source replacement per proposal |
+| `modes/repair/repair.ts`, `modes/task-store.ts` | Agent action staging, approval and verification, SQLite evidence, retry limits, cycle and regression checks |
+| `modes/cli.ts`, `modes/telegram.ts` | Shared repair command, progress notices, cancellation and owner-bound approvals |
+| `modes/repair/test-repair.ts`, `modes/test-telegram.ts`, `package.json` | Reproducible failure fixtures and regression suite registration |
+| `README.md`, `docs/PROGRESS.md` | Operator instructions, acceptance evidence and limitations |
+
+The approval covers an exact source edit and its retest. The baseline run also requires approval. The model cannot issue shell commands or select test files. The only automatic configuration proposal aligns CommonJS with NodeNext resolution after TS5110. Dependency installation requires a separate approval, unchanged KYRO manifest and lockfile, and an absent dependency directory. No new dependencies were added to KYRO.
+
+A run stops after three corrections or 15 minutes. The free-only gateway permits up to six requests and checks a 32,000 reported-token threshold before each request. Stricter settings take priority. Changed inputs, repeated diagnostics, source cycles and loss of passing checks stop the run. Interrupted repairs require fresh checks.
+
+### Acceptance demonstration
+
+The fixture in `modes/repair/test-repair.ts` defines a function that evaluates `a + b` without returning the result. The original assertion expects `add(3, 4)` to equal 7. A second assertion expects `twice(6)` to equal 12. KYRO captures the undefined result, finds the discarded expression, stages the return statement and waits for approval. The subsequent build and both original tests pass. The fixture compares the entire test file with its original bytes and verifies zero model requests.
+
+### Verification record
+
+**Status** | VERIFIED on Windows, 21 December 2026. `npm.cmd run typecheck` passed. `npm.cmd test` passed 92 tests, with zero failures, cancellations or skips. An earlier combined run exposed a network mock shared between two retry cases. The cases now use independent test contexts. The HTTP fixture then passed in the full run.
+
+| Criterion | Result | Evidence |
+|---|---|---|
+| Diagnose, modify implementation, rerun original failing test | PASS | Real failed assertion, approved missing-return fix, original tests unchanged, two passing checks |
+| TypeScript, build and configuration | PASS | Real TS2322 and TS5110 failures repaired and rebuilt. The type-error test used a mocked SDK proposal. The local module correction retained strict checking. |
+| Unit failures and runtime exceptions | PASS | Real failing assertion and thrown TypeError reproduced. Both tests passed after the reviewed changes. |
+| Missing dependencies | PASS | Offline npm installation restored the original locked packages after approval. The compiled server passed three loopback HTTP checks. |
+| Preserve expectations and detect regressions | PASS | Test targets and suppression directives rejected. A new failure of the previously passing double test stopped the loop. Skipped tests prevented success. |
+| Bound execution | PASS | Repeated failure, repair ceiling, reported-token exhaustion, stale inputs, rejection and owner cancellation exercised |
+| Healthy baseline | PASS | Existing source and stale dist contents remained unchanged. Freshly compiled tests passed with zero corrections. |
+
+### Risks, effort and next step
+
+Live model quality, live Telegram delivery and unsupported test runners are **NOT TESTED**. Model responses were simulated. The temporary copy is for reproducibility and does not isolate untrusted code from the host. Use trusted projects. The workflow checks JavaScript Node tests and the KYRO HTTP contract. It excludes custom test scripts, monorepo builds and inherited compiler configurations. Failed retests leave approved edits available for inspection. A successful check leaves the original build directory untouched.
+
+Estimated manual implementation and review effort is several developer days. Suggested commit is `feat: diagnose and repair TypeScript failures with approved retests`.
+
+Phase 4 is local. The next milestone is Phase 5, repository intelligence. Start by mapping source files and imports so a repair request can select relevant context in larger projects.

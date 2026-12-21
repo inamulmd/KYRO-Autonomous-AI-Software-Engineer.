@@ -28,6 +28,7 @@ export interface Request {
   signal: AbortSignal;
   timeoutMs?: number | undefined;
   minimumContext?: number;
+  structured?: boolean;
   checkBeforeResume?: () => void;
   checkpoint?: (error: RoutingPaused) => PauseRecord;
 }
@@ -317,7 +318,7 @@ export class ModelGateway {
         (!session.localLocked || m.provider === "ollama") && supportsLocal(m, req.purpose) &&
         (this.config.autoProviderSwitch || !last || last === m.provider) &&
         (this.config.autoModelSwitch || last !== m.provider || session.active === m.id) &&
-        (req.purpose === "plan" ? m.structured : m.tools) &&
+        ((req.purpose === "plan" || req.structured) ? m.structured : m.tools) &&
         (req.purpose !== "vision" || m.vision) &&
         m.context - m.maxOutput >= (req.minimumContext ?? 0));
       const now = this.now();

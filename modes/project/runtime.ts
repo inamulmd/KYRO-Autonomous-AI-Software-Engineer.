@@ -14,7 +14,7 @@ const installArgs = ["ci","--ignore-scripts","--include=dev","--include=optional
   "--no-fund","--workspaces=false","--registry=https://registry.npmjs.org/","--prefix=."];
 export const installation = (offline:boolean) => offline ? [...installArgs,"--offline"] : [...installArgs,"--prefer-offline"];
 
-function environment() {
+export function environment() {
   return Object.fromEntries(Object.entries(process.env).filter(([key]) =>
     /^(path|pathext|systemroot|comspec|windir|tmp|temp|home|userprofile|localappdata|appdata|lang)$/i.test(key)));
 }
@@ -49,7 +49,7 @@ async function run(label:string, executable:string, args:string[], cwd:string, p
   }
 }
 
-const compiler = "node_modules/"+nativeCompiler+"/lib/tsc"+(process.platform==="win32" ? ".exe" : "");
+export const compiler = "node_modules/"+nativeCompiler+"/lib/tsc"+(process.platform==="win32" ? ".exe" : "");
 
 function fingerprint(root:string,file:string) {
   return contentDigest(fs.readFileSync(plainFile(root,file)));
@@ -94,7 +94,11 @@ export async function launchAndVerify(root:string,name:string,parent:AbortSignal
   parent.throwIfAborted();
   const server = fork(plainFile(root,"dist/server.js"),[],{
     cwd:root, execArgv:[], env:{...environment(),PORT:"0"},
-    stdio:["ignore","ignore","ignore","ipc"], windowsHide:true,
+    stdio:["ignore","ignore","pipe","ipc"], windowsHide:true,
+  });
+  let diagnostic = "";
+  server.stderr?.on("data",chunk=>{
+    diagnostic = (diagnostic + String(chunk)).slice(-3000);
   });
   const closed = new Promise<void>(resolve=>server.once("close",()=>resolve()));
   const stopped = new AbortController();
@@ -107,6 +111,13 @@ export async function launchAndVerify(root:string,name:string,parent:AbortSignal
     const origin = await verify(port,name,signal);
     signal.throwIfAborted();
     return origin;
+  } catch (error) {
+    parent.throwIfAborted();
+    if (stopped.signal.aborted) {
+      await closed;
+      throw new Error("Server exited. "+redact(diagnostic).slice(0,1800));
+    }
+    throw error;
   } finally {
     if (server.pid && server.exitCode===null && server.signalCode===null) server.kill("SIGKILL");
     await closed;

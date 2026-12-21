@@ -7,7 +7,7 @@ A local TypeScript AI coding assistant with CLI and Telegram interfaces. It supp
 ## Features
 
 - **Task recovery** saves Agent and Planner progress locally and lets you review interrupted tasks before resuming.
-- **CLI modes:** new project, chat, agent, and planner.
+- **CLI modes:** new project, repair, chat, agent, and planner.
 - **Planner:** generates a multi-step plan from a natural-language goal and tracks step dependencies and status.
 - **Agent tools:** inspect files and directories and stage file/folder changes.
 - **Approvals:** staged file changes and shell commands require approval before they are applied or run.
@@ -73,8 +73,9 @@ Choose **CLI**, **Telegram**, or **Exit** from the startup menu.
 
 ### CLI
 
-Choose **CLI**, then select `new`, `chat`, `agent`, or `planner`.
+Choose **CLI**, then select `new`, `repair`, `chat`, `agent`, or `planner`.
 
+- **repair** checks a trusted TypeScript application and proposes a correction when a check fails.
 - **new** creates and verifies a local Node.js and TypeScript HTTP application.
 
 - **chat** provides the chat interface.
@@ -128,6 +129,28 @@ npm.cmd start
 ```
 
 Visit [the health endpoint](http://127.0.0.1:3000/health). The example returns `{"name":"my-api","status":"ok"}`. Stop with Ctrl+C. For source changes, use `npm.cmd run dev` to watch the TypeScript file, or run `npm.cmd run build` before restarting the compiled server.
+
+## Diagnose and repair a TypeScript project
+
+Enter `repair` in the CLI or use the following command in the CLI or the authorized Telegram chat. Use an absolute path on the host, without quotes.
+
+```text
+/repair E:\Projects\My API
+```
+
+**Only approve projects you trust.** KYRO runs project code with your operating system permissions. A temporary copy prevents stale build output from passing the check. It provides no security sandbox.
+
+1. Review and approve the baseline commands. KYRO copies the project inputs into a temporary directory under the project, compiles the source and runs the original Node.js tests. For a KYRO HTTP service it also checks the original three endpoint responses. Your existing `dist` directory is left alone.
+2. If a check fails, KYRO records the diagnostic and proposes one change at a time. It handles some compiler suggestions, missing returns and NodeNext configuration errors locally. For other source errors, the configured free model gateway may receive redacted source, tests and diagnostics. Use local-only routing for private projects. Missing dependencies can be restored with an approved `npm ci --ignore-scripts` only when the original KYRO manifest and lockfile match and `node_modules` is absent.
+3. Review the file, original contents, replacement and retest command. Rejection leaves that proposal unapplied. KYRO checks that the original inputs are unchanged before writing. It rebuilds in a fresh directory and reruns the checks after every approved correction.
+4. Use `/task ID` to review evidence. Ctrl+C in the CLI or `/cancel ID` in Telegram stops work. An interruption requires review and a new `/repair` run. Earlier approved changes remain on disk even if a later check fails. After successful repair, run `npm.cmd run build` to update your own compiled output.
+
+### Supported repair inputs and limits
+
+- Use a single external Node.js project with `package.json`, a JSON `tsconfig.json` and a `src` directory. KYRO supports its generated HTTP app or JavaScript Node tests in `test`, `tests` or `__tests__`, and files ending in `.test.js`, `.spec.js` or their CommonJS and ESM equivalents. Tests should import the compiled code from `dist`.
+- The first version excludes custom test scripts, TypeScript test runners, linked inputs, inherited TypeScript configs and composite builds. Skipped or pending tests prevent a passing result. A check uses up to 150 input files, 512 KB per file and 2 MB total.
+- Model proposals can replace one unique substring in a TypeScript implementation file under `src`. They cannot select a test, package manifest or compiler configuration. A narrowly scoped local fix can align `module` with `NodeNext` resolution.
+- Each run allows up to three corrections, six provider requests and 15 minutes. KYRO checks the 32,000 reported-token threshold before each request. Stricter routing settings take priority. A repeated failure, a repeated source state or a newly failing check stops the loop.
 
 ## Use a separate project workspace
 

@@ -29,7 +29,7 @@ const action = z.object({
 });
 const deadlines = z.array(z.tuple([z.string(),count]));
 const snapshot = z.object({
-  kind: z.enum(["plan","project"]).default("plan"),
+  kind: z.enum(["plan","project","repair"]).default("plan"),
   version: z.literal(1), id: z.string(), goal: z.string(), workspace: z.string(),
   identity: z.string(), created: count, steps: z.array(step).min(1), actions: z.array(action),
   deadline: count, turns: count, tools: count, maxTurns: count, maxTools: count,
@@ -58,7 +58,7 @@ function statusOf(row: Record<string,unknown>, data: SavedTask) {
   const status = String(row.status);
   if (status !== "in_progress" && status !== "paused") return status;
   if (live(Number(row.pid))) return status;
-  if (data.kind === "project") return "needs_review";
+  if (data.kind !== "plan") return "needs_review";
   if (data.actions.some(a=>a.status==="running" && a.type==="tool_execute")) return "needs_review";
   if (data.deadline <= Date.now()) return "timed_out";
   return "interrupted";
@@ -104,7 +104,7 @@ export class TaskStore {
     return redact([
       id+" | "+status, data.goal, data.workspace,
       "Model requests "+data.requests+" | turns "+data.turns+" | tools "+data.tools,
-      ...data.steps.map(s=>s.status+" | "+s.description),
+      ...data.steps.map(s=>s.status+" | "+s.description+(data.kind==="repair" ? " | "+(s.error ?? s.result ?? "") : "")),
       ...data.actions.map(a=>[a.status,a.type,a.path,a.userApproved ? "approved" : "",a.evidence].filter(Boolean).join(" | ")),
     ].join("\n"));
   }
@@ -118,6 +118,9 @@ export class TaskStore {
 
   recover(owner: string, id: string): Recovery {
     const item = this.inspect(owner,id);
+    if (item.status === "needs_review" && item.data.kind==="repair") {
+      throw new Error("Interrupted repair. Review changes and run a fresh check with /repair.");
+    }
     if (item.status === "needs_review" && item.data.kind==="project") {
       throw new Error("Interrupted project setup. Inspect the destination before starting a new project.");
     }
@@ -157,7 +160,7 @@ export class TaskStore {
       const payload = JSON.stringify(snapshot.parse({
         kind, version:1, id:plan.id, goal:plan.goal, workspace, identity, created:plan.createdAt.getTime(),
         steps:plan.steps, actions:[...prior,...actions], deadline:task.deadline, ...task.counters(),
-        ...(kind==="project" && {tools:actions.filter(a=>["running","executed","failed"].includes(a.status)).length}),
+        ...(kind!=="plan" && {tools:actions.filter(a=>["running","executed","failed"].includes(a.status)).length}),
         readOnly:!!task.options.readOnly, localLocked:routing.localLocked, providers,
         cooldowns:routing.cooldowns(),
         requests:routing.requests, tokens:routing.reportedTokens, active:routing.active, history:routing.history,

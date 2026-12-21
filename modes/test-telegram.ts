@@ -27,6 +27,8 @@ test("overlapping plan callbacks start once and acknowledge each press once", {t
   let projectButton="";
   let stopped!:()=>void;
   const rejected=new Promise<void>(resolve=>{stopped=resolve;});
+  let repairStopped!:()=>void;
+  const cancelled=new Promise<void>(resolve=>{repairStopped=resolve;});
   const root = fs.mkdtempSync(path.join(tmpdir(),"kyro-bot-"));
   t.after(() => fs.rmSync(root, { recursive:true, force:true }));
   const goal = "Create a file named a.txt";
@@ -43,6 +45,7 @@ test("overlapping plan callbacks start once and acknowledge each press once", {t
       projectButton=payload.reply_markup.inline_keyboard[0]![1]!.callback_data;
     }
     if (payload.text?.startsWith("Project setup stopped.")) stopped();
+    if (payload.text==="Repair cancelled.") repairStopped();
     if (method === "sendMessage" && payload.reply_markup) {
       actionButton = payload.reply_markup.inline_keyboard[0]![0]!.callback_data;
       resolveButton();
@@ -106,6 +109,28 @@ test("overlapping plan callbacks start once and acknowledge each press once", {t
     await rejected;
     assert.equal(store.inspect("telegram:42:23",item.id).status,"failed");
     assert.equal(fs.existsSync(destination),false);
+  });
+  await t.test("only the originating Telegram chat can cancel repair before execution",async()=>{
+    const workspace=path.join(root,"repair app");
+    fs.mkdirSync(path.join(workspace,"src"),{recursive:true});
+    fs.writeFileSync(path.join(workspace,"package.json"),'{"name":"service","scripts":{"start":"node dist/server.js"}}');
+    fs.writeFileSync(path.join(workspace,"tsconfig.json"),'{"compilerOptions":{"strict":true}}');
+    fs.writeFileSync(path.join(workspace,"src/server.ts"),"export const port=1234;");
+    const send = (update_id:number,text:string,chatId=23)=>bot.handleUpdate({update_id,message:{
+      ...message,chat:{...chat,id:chatId},text,
+      entities:[{type:"bot_command" as const,offset:0,length:7}],
+    }});
+    await send(13,"/repair "+workspace);
+    const item=store.list("telegram:42:23").find(t=>t.id.startsWith("repair_"))!;
+    await send(14,"/cancel "+item.id,99);
+    assert.equal(store.inspect("telegram:42:23",item.id).status,"in_progress");
+    await send(15,"/cancel "+item.id);
+    await cancelled;
+    await pressAction(16);
+    const record=store.inspect("telegram:42:23",item.id);
+    assert.equal(record.status,"cancelled");
+    assert.equal(record.data.actions[0]!.status,"cancelled");
+    assert.equal(fs.existsSync(path.join(workspace,"dist")),false);
   });
   const cliRoot = fs.mkdtempSync(path.join(tmpdir(),"kyro-direct-"));
   t.after(() => fs.rmSync(cliRoot, {recursive:true,force:true}));

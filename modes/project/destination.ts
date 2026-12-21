@@ -23,7 +23,7 @@ function empty(dir:string) {
 }
 
 // Capture the parent and any empty destination before operator review. Recheck on use.
-export function destination(input:string) {
+function validate(input:string) {
   if (!path.isAbsolute(input) || input.trim() !== input || redact(input)!==input ||
       /[\x00-\x1f]/.test(input) || input.split(/[\\/]/).some(p=>p===".." || p===".")) {
     throw new Error("Use an absolute, unambiguous project destination");
@@ -42,6 +42,19 @@ export function destination(input:string) {
   const repo = workspaceIdentity(repository);
   const identity = workspaceIdentity(dir);
   if (identity === repo || identity.startsWith(repo+path.sep)) throw new Error("Choose a directory outside KYRO");
+  return {dir,parent,parentId,identity};
+}
+
+export function existingProject(input:string) {
+  const {dir,identity} = validate(input);
+  const original = chain(dir);
+  return {dir,check:()=>{
+    if (chain(dir)!==original || workspaceIdentity(dir)!==identity) throw new Error("Repair workspace changed");
+  }};
+}
+
+export function destination(input:string) {
+  const {dir,parent,parentId,identity} = validate(input);
   let id = fs.lstatSync(dir,{throwIfNoEntry:false}) ? directoryId(dir) : undefined;
   if (id) empty(dir);
   const check = () => {

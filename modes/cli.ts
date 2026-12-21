@@ -1,3 +1,4 @@
+import { repairProject } from "./repair/repair.js";
 import { createProject } from "./project/create.js";
 import { parseProject, stack } from "./project/template.js";
 import { TaskStore } from "./task-store.js";
@@ -61,9 +62,25 @@ async function runCLI(store: TaskStore) {
 
   let mode;
   for (;;) {
-    mode = await text({ message: "Choose new, chat, agent, planner, /tasks, /resume ID, /cancel ID or /providers", placeholder: "planner" });
+    mode = await text({ message: "Choose new, repair, chat, agent, planner, /tasks, /resume ID, /cancel ID or /providers", placeholder: "planner" });
     if (typeof mode !== "string") return;
     const [command, id] = mode.trim().split(/\s+/);
+    if (command === "/repair" || command === "repair") {
+      try {
+        const dir = id ? mode.trim().replace(/^\/?repair\s+/,"") :
+          await text({message:"Absolute path to a trusted Node.js TypeScript project"});
+        if (typeof dir!=="string" || !dir.trim()) continue;
+        const result = await withCancellation(signal=>repairProject(dir,{
+          store,owner:"cli",approve:approveCLI,signal,routing:cliSession(),
+          notify:(task,stage)=>console.log(task,stage),
+        }));
+        outro("Verification passed after "+result.repairs+" corrections. "+result.evidence);
+        return;
+      } catch (error) {
+        console.error(error instanceof Error ? redact(error.message) : "Repair stopped");
+      }
+      continue;
+    }
     if (command === "/new" || command === "new") {
       try {
         let request;
