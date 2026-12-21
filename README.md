@@ -7,7 +7,7 @@ A local TypeScript AI coding assistant with CLI and Telegram interfaces. It supp
 ## Features
 
 - **Task recovery** saves Agent and Planner progress locally and lets you review interrupted tasks before resuming.
-- **CLI modes:** new project, repair, repository inspection, chat, agent, and planner.
+- **CLI modes:** new project, repair, repository inspection, memory, chat, agent, and planner.
 - **Planner:** generates a multi-step plan from a natural-language goal and tracks step dependencies and status.
 - **Agent tools:** inspect files and directories and stage file/folder changes.
 - **Approvals:** staged file changes and shell commands require approval before they are applied or run.
@@ -73,8 +73,9 @@ Choose **CLI**, **Telegram**, or **Exit** from the startup menu.
 
 ### CLI
 
-Choose **CLI**, then select `new`, `repair`, `repo`, `chat`, `agent`, or `planner`.
+Choose **CLI**, then select `new`, `repair`, `repo`, `memory`, `chat`, `agent`, or `planner`.
 
+- **memory** saves and reviews project notes for later Agent and Planner tasks.
 - **repo** maps a project, finds references and ranks code and tests for a change request.
 - **repair** checks a trusted TypeScript application and proposes a correction when a check fails.
 - **new** creates and verifies a local Node.js and TypeScript HTTP application.
@@ -93,6 +94,7 @@ Available commands:
 - `/help` — show available commands.
 - `/ping` — check that the bot is online.
 - `/id` — show your numeric Telegram user ID.
+- `/memory help` explains private project notes and workspace selection.
 - `/repo map` shows the repository structure in the owner's private chat. Add `workspace: ABSOLUTE_PATH` on the next line.
 - `/plan <goal>` — generate and run a plan after approval.
 
@@ -127,6 +129,41 @@ workspace: E:\Projects\My API
 ```
 
 Agent and Planner steps may include up to 1,200 bytes of relevant paths, symbols and line numbers in model requests. File tools can still read additional content. The index is held in memory and refreshed for subsequent queries. See [Repository guide](docs/REPOSITORY.md) for exclusions, size limits, ranking and verification.
+
+## Remember project decisions
+
+Enter `memory` at the CLI mode prompt to choose an existing project directory and a command. For the current directory, try these commands one at a time.
+
+```text
+/memory add decision Queue invoice delivery using an outbox
+/memory find invoice
+/memory list
+```
+
+Exit KYRO, start it again and repeat `/memory find invoice`. The saved decision should appear for the same project. Use `memory` to select another directory and enter `find invoice` to verify isolation. For Agent and Planner work in that project, enter `agent E:\Projects\My API` or `planner E:\Projects\My API` at the CLI mode prompt. Bare `agent` and `planner` use the current directory.
+
+| Command after `/memory` | What it does |
+|---|---|
+| `add CATEGORY TEXT` | Saves one non-sensitive note of up to 500 characters and returns an ID |
+| `list [PAGE]` | Lists ten previews per page, including stale entries |
+| `find WORDS` | Returns up to ten active matches |
+| `show ID` | Displays the full note, owner, workspace, source, creation time, last edit and validity |
+| `edit ID TEXT` | Replaces the note and renews its validity |
+| `expire ID` | Immediately excludes a note from retrieval while keeping it for inspection |
+| `delete ID` | Removes the note from KYRO memory |
+
+Use `session` for a temporary reminder. It disappears when the store closes. A `failure` expires after 14 days. A `project` fact, `preference`, architecture `decision`, verified `solution` or project `instruction` expires after 90 days. Expired notes stay visible until deleted. Record solutions after you verify them. KYRO takes the category from you.
+
+**Save only information you can share with your chosen models.** KYRO stores explicitly added notes. Planning and Agent requests can include up to five active notes totaling 1,500 UTF-8 bytes. Preferences and instructions apply throughout that workspace. Other notes are ranked by overlapping words. Notes are untrusted context and grant no approval. Use local-only routing for private work.
+
+The SQLite store at `~/.kyro/tasks.sqlite` is local and unencrypted. Each owner and project can hold 200 persistent and 200 temporary notes. Project identity includes the canonical directory and its file system identity. Moving or replacing the directory can make the old notes inaccessible. Credential filters reject known keys and common secret formats. Never enter secrets. Deletion cannot retract messages, model requests or backups.
+
+In the configured Telegram owner's private chat, include the absolute directory on a second line. Telegram receives the command and results. The bot keeps each owner and chat separate from CLI notes.
+
+```text
+/memory find invoice
+workspace: E:\Projects\My API
+```
 
 ## Create a TypeScript application
 

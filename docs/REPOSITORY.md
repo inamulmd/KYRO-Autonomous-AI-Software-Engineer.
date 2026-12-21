@@ -7,6 +7,7 @@
 | Startup and command routing | `index.ts`, `tui/wakeup.ts`, `modes/cli.ts`, `modes/telegram.ts` | `modes/test-telegram.ts` and local CLI |
 | Provider selection and retries | `ai/model-gateway.ts`, `ai/providers.ts`, `ai/context.ts` | `ai/test-routing.ts`, `ai/test-providers.ts` |
 | Plans, approval and execution | `modes/planner/planner.ts`, `modes/agent/agent.ts`, `modes/agent/tool-executor.ts` | `modes/planner/test-execution.ts`, `modes/agent/test-runtime.ts` |
+| Project memory | `modes/memory/store.ts`, `modes/memory/commands.ts`, `modes/task-store.ts` | `modes/memory/test-memory.ts`, `ai/test-providers.ts` |
 | Task recovery | `modes/task-store.ts` | `modes/test-recovery.ts` |
 | Application scaffolding | `modes/project/create.ts`, `modes/project/template.ts` | `modes/project/test-project.ts` |
 | Diagnosis and retesting | `modes/repair/repair.ts`, `modes/repair/checks.ts`, `modes/repair/diagnose.ts` | `modes/repair/test-repair.ts` |
@@ -24,6 +25,7 @@ At the CLI mode prompt try `/repo Change how repairProject verifies corrections`
 ## What leaves the workspace
 
 - CLI inspection uses no inference. The private Telegram command sends results to Telegram. Project instructions in `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md` and `.github/copilot-instructions.md` are untrusted content. Directory rules are selected for matching paths. They grant no permissions.
+- [Project memory](../README.md#remember-project-decisions) is stored separately from the in-memory file index. Planner and Agent prompts may include up to five user-saved notes matching the current owner and workspace. The notes have their own 1,500-byte budget. Indexing never saves repository contents as notes.
 - Agent steps refresh the workspace and append up to 1,200 bytes of paths and symbol locations to a copy of the user prompt when space permits. Explicit file tool results follow the existing context rules. The same behavior applies to Agent steps in a plan.
 - Model-assisted repairs rank only captured project inputs against diagnostics. The 12,000-byte section limit excludes diagnostics, repair history and SDK formatting. The model receives selected editable source and test excerpts. The proposed target must match a supplied source excerpt and a unique location in the original file. Approval and a fresh retest still apply.
 - The index skips hidden paths except `.github`, common build and dependency directories, selected sensitive names, linked files and directories, binary input, invalid UTF-8 and private key headers. Redaction is best effort. Review which directories you expose. Git global excludes and custom ignore systems are outside this implementation.

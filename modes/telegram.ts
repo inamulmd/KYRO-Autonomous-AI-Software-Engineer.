@@ -1,3 +1,4 @@
+import { memoryCommand } from "./memory/commands.js";
 import { RepositorySession } from "./repository/commands.js";
 import { repairProject } from "./repair/repair.js";
 import { createProject, type ProjectOptions } from "./project/create.js";
@@ -180,6 +181,23 @@ export async function startTelegramBot(store = new TaskStore()): Promise<void> {
   }
 
   const owner = (userId:number,chatId:number) => "telegram:"+userId+":"+chatId;
+  bot.command("memory",async ctx=>{
+    if (!isOwner(ctx.from.id) || ctx.chat.type!=="private") return ctx.reply("Use the owner's private chat.");
+    const input=ctx.message.text.replace(/^\/memory(?:@\w+)?\s*/,"").trim();
+    const [query="",workspace,...extra]=input.split(/\r?\n/);
+    const user=owner(ctx.from.id,ctx.chat.id);
+    if (!workspace || !/^workspace:\s*/i.test(workspace) || extra.length) {
+      return ctx.reply(memoryCommand(store.memory,user,"","help")+"\nAdd workspace: ABSOLUTE_PATH on the next line. Telegram receives the notes.");
+    }
+    try {
+      const root=workspace.replace(/^workspace:\s*/i,"").trim();
+      if (redact(root)!==root) return ctx.reply("Use a path without credentials.");
+      const result=memoryCommand(store.memory,user,root,query);
+      return ctx.reply(redact(result).slice(0,3800));
+    } catch {
+      return ctx.reply("Memory unavailable. Check the workspace, entry and command. Omit all credentials.");
+    }
+  });
   const repository = new RepositorySession();
   bot.command("repo",async ctx=>{
     if (!isOwner(ctx.from.id) || ctx.chat.type!=="private") return ctx.reply("Use the owner's private chat.");
@@ -244,7 +262,7 @@ export async function startTelegramBot(store = new TaskStore()): Promise<void> {
         "/help - Show commands\n" +
         "/ping - Check the bot\n" +
         "/id - Show your Telegram user ID\n" +
-        "/new node-ts NAME PATH - Create and verify an HTTP project\n/repair PATH - Check and repair a trusted TypeScript project\n/repo - Inspect repository in private chat\n/plan <goal> - Generate and run a plan\n/cancel <plan ID> - Stop a plan\n/tasks - Saved tasks\n/task <plan ID> - Review task\n/resume <plan ID> - Resume paused or interrupted work\n/model help - Model settings\n/providers - Provider health",
+        "/new node-ts NAME PATH - Create and verify an HTTP project\n/repair PATH - Check and repair a trusted TypeScript project\n/memory - Manage workspace notes in private chat\n/repo - Inspect repository in private chat\n/plan <goal> - Generate and run a plan\n/cancel <plan ID> - Stop a plan\n/tasks - Saved tasks\n/task <plan ID> - Review task\n/resume <plan ID> - Resume paused or interrupted work\n/model help - Model settings\n/providers - Provider health",
     );
   });
 

@@ -1,3 +1,4 @@
+import { ProjectMemory } from "./memory/store.js";
 import { DatabaseSync } from "node:sqlite";
 import { mkdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
@@ -68,6 +69,7 @@ function statusOf(row: Record<string,unknown>, data: SavedTask) {
 // A revision check also prevents two processes from claiming the same interrupted task.
 export class TaskStore {
   private readonly db: DatabaseSync;
+  readonly memory: ProjectMemory;
 
   constructor(directory = path.join(homedir(), ".kyro")) {
     mkdirSync(directory, {recursive:true, mode:0o700});
@@ -81,6 +83,7 @@ export class TaskStore {
       ) STRICT;
       CREATE INDEX IF NOT EXISTS tasks_by_owner ON tasks(owner,updated DESC);
     `);
+    this.memory=new ProjectMemory(this.db);
   }
 
   close() { this.db.close(); }

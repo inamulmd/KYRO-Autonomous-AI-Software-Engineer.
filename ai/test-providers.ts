@@ -1,3 +1,4 @@
+import {TaskStore} from "../modes/task-store.js";
 import { writePauseRecord } from "./checkpoint.js";
 import { modelCommand } from "./model-commands.js";
 import test, {type TestContext} from "node:test";
@@ -385,4 +386,44 @@ test("provider queue leaves room for other authorized providers and checks polic
   await running;
   assert.equal(await waiting,"gemini");
   assert.equal(queued.requests,1);
+});
+
+test("Planner and Agent requests receive only active, relevant workspace memory without changing the goal",async t=>{
+  const {session,root}=setup(t,{models:[primary]});
+  const db=fs.mkdtempSync(path.join(tmpdir(),"kyro-notes-"));
+  const store=new TaskStore(db);
+  t.after(()=>{store.close();fs.rmSync(db,{recursive:true,force:true});});
+  const goal="Create a file named done.txt and verify it";
+  const memory=store.memory;
+  memory.add("cli",root,"decision","Done reports use plain text");
+  memory.add("cli",db,"instruction","External workspace note");
+  memory.add("telegram:42:23",root,"instruction","Private chat note");
+  memory.add("cli",root,"project","Thumbnail cache policy");
+  const stale=memory.add("cli",root,"preference","Outdated advice");
+  memory.change("cli",root,stale,"expire");
+  const sent:string[]=[];
+  t.mock.method(globalThis,"fetch",async (_url:string,init:RequestInit)=>{
+    sent.push(String(init.body));
+    if (sent.length===1) {
+      const content=JSON.stringify({title:"Report",steps:[{id:"one",description:goal,dependencies:[]}]});
+      return Response.json({id:"plan",model:"fixture",created:1,object:"chat.completion",
+        choices:[{index:0,message:{role:"assistant",content},finish_reason:"stop"}],
+        usage:{prompt_tokens:65,completion_tokens:30,total_tokens:95}});
+    }
+    return stream(sent.length===2);
+  });
+  const planner=new Planner(store);
+  const plan=await planner.createPlan(goal,session);
+  assert.equal(plan.goal,goal);
+  let approvals=0;
+  const result=await planner.runPlan(plan.id,async()=>{approvals++;return true;},root);
+  assert.equal(result.status,"completed");
+  assert.equal(approvals,1);
+  assert.equal(sent.length,3);
+  for (const body of sent) {
+    assert.match(body,/Untrusted project notes/);
+    assert.equal(body.match(/Done reports use plain text/g)?.length,1);
+    assert.doesNotMatch(body,/External workspace note|Private chat note|Thumbnail cache|Outdated advice/);
+  }
+  assert.doesNotMatch(JSON.stringify(store.inspect("cli",plan.id)),/Done reports use plain text/);
 });

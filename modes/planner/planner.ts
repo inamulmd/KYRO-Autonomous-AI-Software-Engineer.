@@ -35,7 +35,8 @@ export class Planner {
 
   async createPlan(goal: string, routing = new RoutingSession(modelGateway())): Promise<Plan> {
     const { generatePlan } = await import("./plan-generator.js");
-    const generated = await generatePlan(goal, routing);
+    const memory=this.store?.memory.context(this.owner,routing.workspace,goal);
+    const generated = await generatePlan(goal, routing, memory);
 
     const plan = this.manager.createPlan(
       goal.trim(),
@@ -82,7 +83,9 @@ export class Planner {
     const remaining = saved ? saved.deadline - Date.now() : undefined;
     if (remaining !== undefined && remaining <= 0) throw new Error("Task deadline reached");
     const task = new TaskRun(plan.goal, path.resolve(workspacePath),
-      approvalHandler ?? approveCLI, { ...options, routing, ...(saved && {
+      approvalHandler ?? approveCLI, { ...options, routing,
+        ...(this.store && {memoryContext:(query:string)=>this.store!.memory.context(this.owner,routing.workspace,query)}),
+        ...(saved && {
         timeoutMs:Math.min(options.timeoutMs ?? Infinity,remaining!),
         maxTurns:Math.min(options.maxTurns ?? Infinity,saved.maxTurns),
         maxTools:Math.min(options.maxTools ?? Infinity,saved.maxTools),

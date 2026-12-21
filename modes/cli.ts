@@ -1,3 +1,6 @@
+import path from "node:path";
+import { statSync } from "node:fs";
+import { memoryCommand } from "./memory/commands.js";
 import { RepositorySession } from "./repository/commands.js";
 import { repairProject } from "./repair/repair.js";
 import { createProject } from "./project/create.js";
@@ -63,10 +66,37 @@ async function runCLI(store: TaskStore) {
 
   const repository = new RepositorySession();
   let mode;
+  let workspace=process.cwd();
   for (;;) {
-    mode = await text({ message: "Choose new, repair, repo, chat, agent, planner, /tasks, /resume ID, /cancel ID or /providers", placeholder: "planner" });
+    mode = await text({ message: "Choose new, repair, repo, memory, chat, agent, planner, /tasks, /resume ID, /cancel ID or /providers", placeholder: "planner" });
     if (typeof mode !== "string") return;
     const [command, id] = mode.trim().split(/\s+/);
+    if ((command==="planner" || command==="agent") && id) {
+      const dir=mode.trim().replace(/^(?:planner|agent)\s+/,"");
+      try {
+        if (!path.isAbsolute(dir) || path.resolve(dir)===path.parse(dir).root ||
+            redact(dir)!==dir || !statSync(dir).isDirectory()) throw new Error();
+        workspace=path.resolve(dir);
+        mode=command;
+        console.log("Workspace",workspace);
+        break;
+      } catch {
+        console.error("Choose an existing project directory using an absolute path.");
+        continue;
+      }
+    }
+    if (command==="memory" || command==="/memory") {
+      try {
+        const root=id ? process.cwd() : await text({message:"Absolute project directory",initialValue:process.cwd()});
+        if (typeof root!=="string") continue;
+        if (!id) console.log(memoryCommand(store.memory,"cli",root,"help"));
+        const query=id ? mode.trim().replace(/^\/?memory\s+/,"") : await text({message:"Memory command",initialValue:"list"});
+        if (typeof query==="string") console.log(memoryCommand(store.memory,"cli",root,query));
+      } catch (error) {
+        console.error(error instanceof Error ? redact(error.message) : "Memory unavailable.");
+      }
+      continue;
+    }
     if (command === "repo" || command === "/repo") {
       try {
         const root = id ? process.cwd() : await text({message:"Absolute project directory",initialValue:process.cwd()});
@@ -166,7 +196,9 @@ async function runCLI(store: TaskStore) {
     const planner = new Planner(store);
 
     try {
-      const plan = await planner.createPlan(goal.trim(), cliSession());
+      const routing=cliSession();
+      routing.bindWorkspace(workspace);
+      const plan = await planner.createPlan(goal.trim(), routing);
 
       console.log("\nGenerated plan:");
       console.log(`Goal: ${redact(plan.goal)}`);
@@ -189,7 +221,7 @@ async function runCLI(store: TaskStore) {
 
       console.log("Task", plan.id);
       const completedPlan = await withCancellation(signal =>
-        planner.runPlan(plan.id, approveCLI, process.cwd(), { signal }));
+        planner.runPlan(plan.id, approveCLI, workspace, { signal }));
 
       console.log("\nPlanner execution results:");
 
@@ -225,7 +257,7 @@ async function runCLI(store: TaskStore) {
       const plan = planner.createPlanFromSteps(prompt,[{id:"agent",description:prompt,dependencies:[]}]);
       console.log("Task",plan.id);
       const result = await withCancellation(signal => planner.runPlan(
-        plan.id,approveCLI,process.cwd(),{signal,routing:cliSession()}));
+        plan.id,approveCLI,workspace,{signal,routing:cliSession()}));
       const step = result.steps[0]!;
       if (result.status !== "completed") throw new Error(step.error ?? result.status);
       console.log(step.result);

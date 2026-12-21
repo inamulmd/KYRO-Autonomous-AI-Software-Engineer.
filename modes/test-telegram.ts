@@ -144,6 +144,23 @@ test("overlapping plan callbacks start once and acknowledge each press once", {t
     await bot.handleUpdate({update_id:19,message:repo});
     assert.match(replies.at(-1) ?? "",/billing\.ts:1 const/);
   });
+  await t.test("memory is private to the requesting owner, chat and workspace",async()=>{
+    const command={...message,text:"/memory add decision Invoice uses queueing\nworkspace: "+root,
+      entities:[{type:"bot_command" as const,offset:0,length:7}]};
+    replies.length=0;
+    await bot.handleUpdate({update_id:20,message:{...command,from:{...from,id:88}}});
+    await bot.handleUpdate({update_id:21,message:{...command,chat:{id:-1,type:"group",title:"Group"}}});
+    assert.equal(store.memory.list("telegram:88:23",root).length,0);
+    assert.equal(store.memory.list("telegram:42:-1",root).length,0);
+    await bot.handleUpdate({update_id:22,message:command});
+    assert.match(replies.at(-1) ?? "",/^Saved [0-9a-f-]{36}/);
+    const query={...command,text:"/memory find invoice\nworkspace: "+root};
+    await bot.handleUpdate({update_id:23,message:{...query,chat:{...chat,id:99}}});
+    assert.equal(replies.at(-1),"No active matches.");
+    await bot.handleUpdate({update_id:24,message:query});
+    assert.match(replies.at(-1) ?? "",/Invoice uses queueing/);
+    assert.equal(store.memory.list("cli",root).length,0);
+  });
   const cliRoot = fs.mkdtempSync(path.join(tmpdir(),"kyro-direct-"));
   t.after(() => fs.rmSync(cliRoot, {recursive:true,force:true}));
   await new TaskRun(goal,cliRoot,async () => true,{infer}).step(goal,goal);

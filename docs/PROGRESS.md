@@ -1,6 +1,6 @@
 # KYRO engineering progress
 
-The latest milestone is [Phase 5](#phase-5--repository-intelligence). Phases 1B and 1C were pushed together as [1ba7296](https://github.com/inamulmd/KYRO-Autonomous-AI-Software-Engineer./commit/1ba72961e7d9b8c904ed9861c11d9af27acb1974). The GitHub main branch hash matched the local commit.
+The latest milestone is [Phase 6](#phase-6--persistent-project-memory). Phases 1B and 1C were pushed together as [1ba7296](https://github.com/inamulmd/KYRO-Autonomous-AI-Software-Engineer./commit/1ba72961e7d9b8c904ed9861c11d9af27acb1974). The GitHub main branch hash matched the local commit.
 
 ## Milestone and objective
 
@@ -351,6 +351,64 @@ A local probe on KYRO before the documentation changes indexed 66 files and reus
 
 Coverage on large or unrelated real projects is **NOT TESTED**. Lexical references can confuse scopes. Synchronous walks can delay responses, and size limits can omit relevant files. Redaction cannot guarantee secrecy. Model-assisted repairs still depend on the original repair workspace limits. Use the local CLI for private inspection.
 
-Estimated manual engineering and review effort is three to five developer days. The deterministic Phase 5 implementation is local. Suggested commit is `feat: rank repository context for agent tasks and repairs`.
+Estimated manual engineering and review effort is three to five developer days. Phase 5 was pushed to [5679d97](https://github.com/inamulmd/KYRO-Autonomous-AI-Software-Engineer./commit/5679d9711d8d85298f4ac61cde5daee697b64aa5). The GitHub main branch and local commit matched. Suggested commit is `feat: rank repository context for agent tasks and repairs`.
 
 The next roadmap item is Phase 6, persistent project memory. Start with a workspace-scoped architecture decision carrying source, time and validity, then verify retrieval after restart and isolation in a second workspace.
+
+## Phase 6 - Persistent project memory
+
+**Status** | VERIFIED locally on Windows against the restart and isolation criteria.
+
+### Milestone, problem and product value
+
+Retain relevant user decisions across KYRO restarts. Task history previously supported recovery, but a new goal could lose the reasoning behind a project convention. Developers can now explicitly record decisions, inspect their origin, correct outdated advice and retrieve relevant notes during planning and execution.
+
+### Architecture and implementation
+
+The existing SQLite connection stores durable notes in a separate table. A temporary table in memory holds session notes. No new dependency was required. Every read and mutation uses a scope derived from the owner, canonical project path, device, directory identifier and creation time. A Telegram scope includes both user and chat. An unrelated project with the same folder name cannot inherit the original notes.
+
+Notes have a category, ID, source, creation time, update time and validity. Failures expire after 14 days and other durable entries after 90 days. Users can expire entries immediately or edit them to renew validity. Stale entries remain inspectable. Each scope permits 200 durable notes and 200 session notes. Add and edit reject recognized credentials. Reads recheck saved content against current credentials.
+
+The Planner and Agent include up to five active notes within a 1,500-byte UTF-8 budget. Ranking uses shared terms, with workspace-wide eligibility for instructions and preferences. Notes are presented as untrusted data. The original goal and approval requirements remain intact. The [command guide](../README.md#remember-project-decisions) explains inspection, editing and deletion.
+
+### Files changed
+
+| Path | Responsibility |
+|---|---|
+| `modes/memory/store.ts` | Scoped SQLite tables, input checks, expiry, updates, deletion, ranking and model context |
+| `modes/memory/commands.ts` | Shared command parsing, paginated previews and detailed inspection |
+| `modes/task-store.ts` | Memory lifecycle on the existing SQLite connection |
+| `modes/cli.ts` | Memory commands and optional project directory for Agent and Planner |
+| `modes/telegram.ts` | Private owner command with an explicit workspace |
+| `modes/planner/planner.ts`, `modes/planner/plan-generator.ts` | Workspace-bound retrieval at planning time and during execution |
+| `modes/agent/agent.ts` | Bounded context in a fitted copy of the model request |
+| `modes/memory/test-memory.ts` | Process restart, lifecycle, isolation, expiry, credential rejection and limits |
+| `ai/test-providers.ts`, `modes/test-telegram.ts` | SDK payloads, approval behavior and Telegram access |
+| `package.json` | Include memory tests in normal regression checks |
+| `README.md`, `docs/REPOSITORY.md`, `docs/PROGRESS.md` | Commands, data flow and verification record |
+
+### Verification and acceptance
+
+- `npm.cmd run typecheck` passed.
+- `node --import tsx --test modes/memory/test-memory.ts ai/test-providers.ts modes/test-telegram.ts` passed 29 tests. An earlier focused run caught a save response returning the category in place of the ID. The response now returns the UUID.
+- `npm.cmd test` passed 109 tests with zero failures, skips or cancellations.
+- Three offline launches of `index.ts wakeup` with an isolated user profile exercised the CLI in two temporary workspaces.
+
+| Criterion | Result | Observation |
+|---|---|---|
+| Retrieve a relevant project decision after restart | PASS | Saved an invoice outbox decision in alpha. A new CLI process found the decision with `/memory find invoice`. |
+| Prevent cross-project disclosure | PASS | The same search in beta returned no matches. Tests also covered a directory replacement, a junction alias and different projects named app. |
+| Inspect and change all categories | PASS | Session, project, preference, decision, failure, solution and instruction notes exercised through add, show, edit, expire and delete |
+| Detect stale memory | PASS | Clock-controlled 14-day and 90-day boundaries, explicit expiration, renewal and temporary session lifetime |
+| Keep credentials out of notes | PASS | Tested configured dummy secrets and common credential formats were rejected on creation and update. Checks included database bytes and withheld content after configuration changes. |
+| Use memory with appropriate trust | PASS | Mocked Planner and Agent requests contained one relevant decision and excluded unrelated, stale and other-owner entries. Approval still occurred. |
+| Telegram isolation | PASS | Mocked owner, other user, group and distinct private chats exercised |
+| Live Telegram and cloud inference | NOT TESTED | No live credentials or external inference used |
+
+### Remaining risks, effort and progress
+
+The local database is unencrypted. Secret detection is heuristic and cannot identify arbitrary unlabeled credentials. Word overlap can miss paraphrases. Expiry is time-based or manual. Code changes do not invalidate notes automatically. A solution is marked verified by its author. Moving a directory can leave old records inaccessible. Deleting a note cannot remove copies already sent to models or Telegram.
+
+Estimated manual implementation and review effort is two to four developer days. The Phase 6 commit is `feat: persist and retrieve owner-scoped project memory`.
+
+Phase 7 is specification-driven development. Begin with a reviewable feature specification and acceptance criteria linked to planned steps while retaining the lightweight path for simple requests.
