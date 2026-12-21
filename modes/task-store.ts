@@ -29,6 +29,7 @@ const action = z.object({
 });
 const deadlines = z.array(z.tuple([z.string(),count]));
 const snapshot = z.object({
+  kind: z.enum(["plan","project"]).default("plan"),
   version: z.literal(1), id: z.string(), goal: z.string(), workspace: z.string(),
   identity: z.string(), created: count, steps: z.array(step).min(1), actions: z.array(action),
   deadline: count, turns: count, tools: count, maxTurns: count, maxTools: count,
@@ -57,6 +58,7 @@ function statusOf(row: Record<string,unknown>, data: SavedTask) {
   const status = String(row.status);
   if (status !== "in_progress" && status !== "paused") return status;
   if (live(Number(row.pid))) return status;
+  if (data.kind === "project") return "needs_review";
   if (data.actions.some(a=>a.status==="running" && a.type==="tool_execute")) return "needs_review";
   if (data.deadline <= Date.now()) return "timed_out";
   return "interrupted";
@@ -116,6 +118,9 @@ export class TaskStore {
 
   recover(owner: string, id: string): Recovery {
     const item = this.inspect(owner,id);
+    if (item.status === "needs_review" && item.data.kind==="project") {
+      throw new Error("Interrupted project setup. Inspect the destination before starting a new project.");
+    }
     if (item.status === "needs_review") throw new Error("Shell outcome unknown. Inspect the workspace before starting a new task.");
     if (item.status !== "interrupted") throw new Error("Task cannot resume (" + item.status + ")");
     if (!statSync(item.data.workspace,{throwIfNoEntry:false})?.isDirectory()) throw new Error("Workspace missing");
@@ -131,7 +136,7 @@ export class TaskStore {
     if (!result.changes) throw new Error("Task already claimed");
   }
 
-  journal(owner: string, plan: Plan, task: TaskRun, previous?: Recovery) {
+  journal(owner: string, plan: Plan, task: TaskRun, previous?: Recovery, kind: SavedTask["kind"] = "plan") {
     let revision = previous?.revision ?? 0;
     const routing = task.routing;
     const workspace = task.workspace;
@@ -150,8 +155,9 @@ export class TaskStore {
           ? contentDigest(a.details.after) : undefined),
       }));
       const payload = JSON.stringify(snapshot.parse({
-        version:1, id:plan.id, goal:plan.goal, workspace, identity, created:plan.createdAt.getTime(),
+        kind, version:1, id:plan.id, goal:plan.goal, workspace, identity, created:plan.createdAt.getTime(),
         steps:plan.steps, actions:[...prior,...actions], deadline:task.deadline, ...task.counters(),
+        ...(kind==="project" && {tools:actions.filter(a=>["running","executed","failed"].includes(a.status)).length}),
         readOnly:!!task.options.readOnly, localLocked:routing.localLocked, providers,
         cooldowns:routing.cooldowns(),
         requests:routing.requests, tokens:routing.reportedTokens, active:routing.active, history:routing.history,

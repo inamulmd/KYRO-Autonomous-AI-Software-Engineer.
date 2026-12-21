@@ -24,6 +24,9 @@ test("overlapping plan callbacks start once and acknowledge each press once", {t
   const ready = new Promise<void>(resolve => { resolveButton = resolve; });
   let notify!: () => void;
   const finished = new Promise<void>(resolve => { notify = resolve; });
+  let projectButton="";
+  let stopped!:()=>void;
+  const rejected=new Promise<void>(resolve=>{stopped=resolve;});
   const root = fs.mkdtempSync(path.join(tmpdir(),"kyro-bot-"));
   t.after(() => fs.rmSync(root, { recursive:true, force:true }));
   const goal = "Create a file named a.txt";
@@ -36,6 +39,10 @@ test("overlapping plan callbacks start once and acknowledge each press once", {t
       can_join_groups: false, can_read_all_group_messages: false, supports_inline_queries: false };
   });
   t.mock.method(Telegram.prototype, "callApi", async (method: string, payload: {text?:string;reply_markup?:{inline_keyboard:{callback_data:string}[][]}}) => {
+    if (method === "sendDocument" && payload.reply_markup) {
+      projectButton=payload.reply_markup.inline_keyboard[0]![1]!.callback_data;
+    }
+    if (payload.text?.startsWith("Project setup stopped.")) stopped();
     if (method === "sendMessage" && payload.reply_markup) {
       actionButton = payload.reply_markup.inline_keyboard[0]![0]!.callback_data;
       resolveButton();
@@ -82,6 +89,24 @@ test("overlapping plan callbacks start once and acknowledge each press once", {t
   assert.equal(acknowledgements,6);
   assert.equal(store.inspect("telegram:42:23",planId).status,"completed");
   assert.equal(store.list("telegram:42:99").length,0);
+  await t.test("project approval belongs to the requesting owner and chat, and rejection writes nothing",async()=>{
+    const destination = path.join(root,"new app");
+    const command = {...message,text:"/new node-ts demo "+destination,
+      entities:[{type:"bot_command" as const,offset:0,length:4}]};
+    await bot.handleUpdate({update_id:8,message:{...command,from:{...from,id:88}}});
+    assert.equal(projectButton,"");
+    await bot.handleUpdate({update_id:9,message:command});
+    assert.match(projectButton,/^action:reject:/);
+    actionButton=projectButton;
+    await pressAction(10,99);
+    await pressAction(11,23,88);
+    const item=store.list("telegram:42:23").find(t=>t.id.startsWith("project_"))!;
+    assert.equal(item.status,"in_progress");
+    await pressAction(12);
+    await rejected;
+    assert.equal(store.inspect("telegram:42:23",item.id).status,"failed");
+    assert.equal(fs.existsSync(destination),false);
+  });
   const cliRoot = fs.mkdtempSync(path.join(tmpdir(),"kyro-direct-"));
   t.after(() => fs.rmSync(cliRoot, {recursive:true,force:true}));
   await new TaskRun(goal,cliRoot,async () => true,{infer}).step(goal,goal);

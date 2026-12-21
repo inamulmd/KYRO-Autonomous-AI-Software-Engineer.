@@ -1,9 +1,11 @@
+import { createProject } from "./project/create.js";
+import { parseProject, stack } from "./project/template.js";
 import { TaskStore } from "./task-store.js";
 import { redact } from "../ai/providers.js";
 import { writePauseRecord } from "../ai/checkpoint.js";
 import { modelGateway, RoutingSession } from "../ai/model-gateway.js";
 import { formatEvent, modelCommand, isRoutingCommand } from "../ai/model-commands.js";
-import { confirm, intro, isCancel, outro, text } from "@clack/prompts";
+import { confirm, intro, isCancel, outro, select, text } from "@clack/prompts";
 import { askAI, type Message } from "../ai/chat.js";
 import { limited } from "./agent/agent.js";
 import { approveCLI } from "./planner/agent-step-executor.js";
@@ -59,9 +61,39 @@ async function runCLI(store: TaskStore) {
 
   let mode;
   for (;;) {
-    mode = await text({ message: "Choose chat, agent, planner, /tasks, /resume ID, /cancel ID or /providers", placeholder: "planner" });
+    mode = await text({ message: "Choose new, chat, agent, planner, /tasks, /resume ID, /cancel ID or /providers", placeholder: "planner" });
     if (typeof mode !== "string") return;
     const [command, id] = mode.trim().split(/\s+/);
+    if (command === "/new" || command === "new") {
+      try {
+        let request;
+        if (id) {
+          request = parseProject(mode.trim().replace(/^new /,"/new "));
+        } else {
+          const choice = await select({message:"Project stack",options:[
+            {value:stack,label:"Node.js + TypeScript",hint:"Local HTTP API"},
+            {value:"back",label:"Back"},
+          ]});
+          if (choice!==stack) continue;
+          const name = await text({message:"Project name",placeholder:"my-api"});
+          if (typeof name!=="string") continue;
+          const destination = await text({message:"Absolute destination outside KYRO (new or empty)",placeholder:"E:\\Projects\\my-api"});
+          if (typeof destination!=="string") continue;
+          request = {stack,name,destination};
+        }
+        const result = await withCancellation(signal=>createProject(request,{
+          store,owner:"cli",approve:approveCLI,signal,
+          notify:(task,stage)=>console.log(task,stage),
+        }));
+        console.log(result.evidence);
+        console.log("Open",result.directory,"and run npm start to serve the app again.");
+        outro("Project verified.");
+        return;
+      } catch (error) {
+        console.error(error instanceof Error ? redact(error.message) : "Project setup failed");
+      }
+      continue;
+    }
     if (command && ["/tasks","/task","/cancel","/resume"].includes(command)) {
       try {
         if (command === "/tasks" || command === "/task") console.log(store.summary("cli",id));

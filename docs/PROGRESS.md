@@ -1,6 +1,6 @@
 # KYRO engineering progress
 
-The latest milestone is [Phase 2](#phase-2--persistent-tasks-and-recovery). Phases 1B and 1C were pushed together as [1ba7296](https://github.com/inamulmd/KYRO-Autonomous-AI-Software-Engineer./commit/1ba72961e7d9b8c904ed9861c11d9af27acb1974). The GitHub main branch hash matched the local commit.
+The latest milestone is [Phase 3](#phase-3--project-creation). Phases 1B and 1C were pushed together as [1ba7296](https://github.com/inamulmd/KYRO-Autonomous-AI-Software-Engineer./commit/1ba72961e7d9b8c904ed9861c11d9af27acb1974). The GitHub main branch hash matched the local commit.
 
 ## Milestone and objective
 
@@ -207,6 +207,52 @@ The original plan, step results, action metadata, counters and deadlines are ret
 
 Power loss, disk failure, live provider traffic and live Telegram delivery are **NOT TESTED**. The SQLite API emits an experimental warning on this runtime. Plaintext goals and summaries can contain private data. PID reuse can conservatively delay recovery. Shell reconciliation requires inspection when completion evidence is missing. Exact fingerprints cannot detect every semantically equivalent command. The original deadline can expire while KYRO is offline. Task sessions are recoverable from execution onward. Chat transcripts and unapproved plan drafts are outside this checkpoint.
 
-Estimated implementation and review effort is several developer days. Phase 2 is local. Suggested commit is `feat: persist KYRO tasks and reconcile interrupted execution with SQLite`.
+Estimated implementation and review effort is several developer days. Phase 2 was pushed to KYRO main as [f8c9d9c](https://github.com/inamulmd/KYRO-Autonomous-AI-Software-Engineer./commit/f8c9d9c17f04fc09b392ec441930b0dc4eb56341). The remote hash was verified. Suggested commit is `feat: persist KYRO tasks and reconcile interrupted execution with SQLite`.
 
 The next roadmap item is Phase 3, project creation. Start with destination validation and protection for existing directories.
+
+## Phase 3 | Project creation
+
+**Status** | VERIFIED for the first supported stack on Windows, 21 December 2026.
+
+### Objective, problem and value
+
+An approved plan could create files without proving that the resulting application would start. The new project workflow takes a stack, name and external destination. It produces a runnable TypeScript service and verifies real HTTP responses before reporting success. It works without model access.
+
+### Architecture and implementation
+
+The first stack, `node-ts`, uses the built-in Node.js HTTP server. Its only direct development dependencies are the compiler and Node.js types already pinned by KYRO. The compiler builds strict TypeScript and the types check HTTP interfaces. Lock entries include the required native compiler and transitive types. KYRO gained no package dependencies.
+
+The owner reviews a single immutable proposal covering the destination, six files, installation, build and temporary launch. The engine rechecks the directory after approval and verifies the generated files between stages. It launches fixed executables directly, restricts inherited environment variables, disables npm package scripts and applies time limits. A local child process reports its assigned loopback port over IPC. KYRO validates JSON and HTTP status, then waits for the child to close. The SQLite journal records decisions and outcomes. Interrupted setup requires review to avoid replaying an installation or writing over partial work.
+
+| Files | Responsibility |
+|---|---|
+| `modes/project/template.ts` | Command parsing, supported stack, source, scripts, configuration and reproducible dependency lock |
+| `modes/project/destination.ts` | Absolute path checks, protected locations, ancestor identity, empty destination check and file verification |
+| `modes/project/create.ts` | Approval, action tracking, four execution stages, cancellation and failure handling |
+| `modes/project/runtime.ts` | npm installation, local compiler, executable fingerprints, HTTP checks and process cleanup |
+| `modes/cli.ts`, `modes/telegram.ts` | Guided setup, shared project command, owner-scoped decisions and progress |
+| `modes/task-store.ts` | Project history, operation counts and interrupted setup protection |
+| `modes/project/test-project.ts`, `modes/test-telegram.ts`, `package.json` | Offline application lifecycle, destination protection and Telegram regression tests |
+| `README.md`, `docs/PROGRESS.md` | Usage, verification and limitations |
+
+### Verification and acceptance
+
+`npm.cmd run typecheck` passed. `npm.cmd test` passed 76 tests, zero failures, skips or cancellations. The end-to-end test created a temporary external workspace containing spaces. It used a real npm cache, compiler and Node.js process with no provider requests.
+
+| Criterion | Result | Evidence |
+|---|---|---|
+| Create a separate TypeScript application | PASS | Six generated files verified in a new external directory. Nonempty, linked, relative and internal destinations refused. |
+| Install approved dependencies | PASS | One approval covered ten actions. Offline npm installation matched the locked development versions. Rejection and cancellation left the target untouched. |
+| Build and launch | PASS | Local compiler produced a nonempty dist/server.js. The child started on a loopback port. A changed build fingerprint blocked launch. |
+| Verify defined response | PASS | GET /health returned HTTP 200 and the expected name and status. GET / returned the expected greeting and /missing returned 404. An incorrect HTTP 200 body was rejected. |
+| Server lifecycle | PASS | The verification port stopped accepting connections after completion. |
+| Operator controls | PASS | A mocked Telegram owner could reject the document proposal. A different user or chat could not consume it. The rejected request created no directory. |
+
+### Remaining risks and next step
+
+Live Telegram delivery, a cold registry download and other operating systems are **NOT TESTED**. The workflow uses the local Node.js installation, npm and a TypeScript 7 native compiler. It checks paths and fingerprints but cannot isolate arbitrary concurrent host changes. Partial work is preserved on failure. Additional stacks remain future work.
+
+Estimated manual implementation and review effort is several developer days. Suggested commit is `feat: create and verify approved Node.js TypeScript projects`.
+
+The next roadmap milestone is Phase 4. Start with a bounded repair attempt for a reproducible compiler failure, then rebuild and verify the original response.

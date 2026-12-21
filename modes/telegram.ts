@@ -1,3 +1,5 @@
+import { createProject } from "./project/create.js";
+import { parseProject } from "./project/template.js";
 import { TaskStore } from "./task-store.js";
 import { writePauseRecord } from "../ai/checkpoint.js";
 import { redact } from "../ai/providers.js";
@@ -176,6 +178,35 @@ export async function startTelegramBot(store = new TaskStore()): Promise<void> {
   }
 
   const owner = (userId:number,chatId:number) => "telegram:"+userId+":"+chatId;
+  const projects = new Map<string,{chat:number;controller:AbortController}>();
+  bot.command("new",async ctx=>{
+    if (!isOwner(ctx.from.id)) return ctx.reply("Access denied.");
+    const chat = ctx.chat.id;
+    const input = ctx.message.text;
+    if (redact(input)!==input) return ctx.reply("Remove credentials from the request.");
+    let request;
+    try { request = parseProject(input); }
+    catch { return ctx.reply("Use /new node-ts my-api E:\\Projects\\my-api"); }
+
+    const controller = new AbortController();
+    let task = "";
+    // Return to the update loop so the owner can approve, reject or cancel.
+    void createProject(request,{
+      store,owner:owner(ctx.from.id,chat),signal:controller.signal,
+      approve:(actions,signal)=>requestActionApproval(bot,chat,actions,actions[0]!.taskId,actions[0]!.workspace,signal),
+      notify:(id,stage)=>{
+        task = id;
+        projects.set(id,{chat,controller});
+        void bot.telegram.sendMessage(chat,stage+"\n/cancel "+id).catch(()=>{});
+      },
+    }).then(result=>bot.telegram.sendMessage(chat,
+      "Project verified in "+result.directory+"\n"+result.evidence+"\nRun npm start in the project to serve it again."),
+      error=>bot.telegram.sendMessage(chat,controller.signal.aborted ? "Project cancelled." :
+        "Project setup stopped. "+(error instanceof Error ? redact(error.message).split("\n")[0] : "Check the destination.")))
+      .catch(()=>console.error("Project result delivery failed"))
+      .finally(()=>projects.delete(task));
+  });
+
   bot.command(["tasks","task"],async ctx=>{
     if (!isOwner(ctx.from.id)) return ctx.reply("Access denied.");
     try {
@@ -191,7 +222,7 @@ export async function startTelegramBot(store = new TaskStore()): Promise<void> {
         "/help - Show commands\n" +
         "/ping - Check the bot\n" +
         "/id - Show your Telegram user ID\n" +
-        "/plan <goal> - Generate and run a plan\n/cancel <plan ID> - Stop a plan\n/tasks - Saved tasks\n/task <plan ID> - Review task\n/resume <plan ID> - Resume paused or interrupted work\n/model help - Model settings\n/providers - Provider health",
+        "/new node-ts NAME PATH - Create and verify an HTTP project\n/plan <goal> - Generate and run a plan\n/cancel <plan ID> - Stop a plan\n/tasks - Saved tasks\n/task <plan ID> - Review task\n/resume <plan ID> - Resume paused or interrupted work\n/model help - Model settings\n/providers - Provider health",
     );
   });
 
@@ -202,7 +233,7 @@ export async function startTelegramBot(store = new TaskStore()): Promise<void> {
         "/help - Show commands\n" +
         "/ping - Check the bot\n" +
         "/id - Show your Telegram user ID\n" +
-        "/plan <goal> - Generate and run a plan\n/cancel <plan ID> - Stop a plan\n/tasks - Saved tasks\n/task <plan ID> - Review task\n/resume <plan ID> - Resume paused or interrupted work\n/model help - Model settings\n/providers - Provider health",
+        "/new node-ts NAME PATH - Create and verify an HTTP project\n/plan <goal> - Generate and run a plan\n/cancel <plan ID> - Stop a plan\n/tasks - Saved tasks\n/task <plan ID> - Review task\n/resume <plan ID> - Resume paused or interrupted work\n/model help - Model settings\n/providers - Provider health",
     );
   });
 
@@ -385,6 +416,11 @@ export async function startTelegramBot(store = new TaskStore()): Promise<void> {
   bot.command("cancel", async ctx => {
     if (!isOwner(ctx.from.id)) return ctx.reply("Access denied.");
     const id = ctx.message.text.split(/\s+/)[1] ?? "";
+    const project = projects.get(id);
+    if (project && project.chat === ctx.chat.id) {
+      project.controller.abort(new Error("Cancelled by owner"));
+      return ctx.reply("Cancellation requested.");
+    }
     const entry = activePlans.get(id);
     if (!entry) {
       try {

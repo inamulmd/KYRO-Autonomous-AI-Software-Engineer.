@@ -7,7 +7,7 @@ A local TypeScript AI coding assistant with CLI and Telegram interfaces. It supp
 ## Features
 
 - **Task recovery** saves Agent and Planner progress locally and lets you review interrupted tasks before resuming.
-- **CLI modes:** chat, agent, and planner.
+- **CLI modes:** new project, chat, agent, and planner.
 - **Planner:** generates a multi-step plan from a natural-language goal and tracks step dependencies and status.
 - **Agent tools:** inspect files and directories and stage file/folder changes.
 - **Approvals:** staged file changes and shell commands require approval before they are applied or run.
@@ -73,7 +73,9 @@ Choose **CLI**, **Telegram**, or **Exit** from the startup menu.
 
 ### CLI
 
-Choose **CLI**, then select `chat`, `agent`, or `planner`.
+Choose **CLI**, then select `new`, `chat`, `agent`, or `planner`.
+
+- **new** creates and verifies a local Node.js and TypeScript HTTP application.
 
 - **chat** provides the chat interface.
 - **agent** runs a coding task through the Agent tools.
@@ -100,6 +102,32 @@ Example:
 Use `/cancel <plan ID>` to stop a pending or running plan. Plan and action approvals expire after five minutes. Use a private chat. Telegram receives the action details, including file contents for review. Large proposals are attached as text documents. Use the local CLI for private work.
 
 The bot first displays the proposed plan. Approving the plan starts execution; individual staged actions are shown with **Approve actions** and **Reject actions** buttons. Keep the terminal running while using the bot. The Agent and shell commands run on the machine hosting the Node.js process, not inside Telegram.
+
+## Create a TypeScript application
+
+Choose **CLI** and enter `new` for guided setup, or enter this command at the CLI mode prompt or in the authorized Telegram chat.
+
+```text
+/new node-ts my-api E:\Projects\My API
+```
+
+The first stack is `node-ts`. Choose a name of up to 63 lowercase letters, digits or hyphens, starting with a letter. The rest of the command is the absolute destination, including spaces. Leave off surrounding quotes. The parent directory must exist. Use a new or completely empty folder outside KYRO. Existing files, links and Windows junctions block creation.
+
+Review the proposed files, locked dependencies and commands before approving. The approval expires after five minutes. The setup uses a built-in template and requires no AI credentials.
+
+1. KYRO creates the package manifest, lockfile, TypeScript configuration, HTTP server source, README and Git ignore file.
+2. It runs `npm ci` with package scripts disabled. It prefers the local cache and may download the pinned packages from the public npm registry. The project uses the TypeScript compiler and Node.js type definitions for development. The server uses Node's built-in HTTP module.
+3. KYRO compiles the application, runs the result on a temporary loopback port, checks the response status and JSON for three routes and stops the verification server.
+4. Use `/tasks` and `/task ID` to review the outcome. Use Ctrl+C in CLI or `/cancel ID` in Telegram to stop setup. Files already created remain available for inspection. After interruption, review the directory before starting a new setup. KYRO blocks automatic replay of project creation.
+
+To run the verified app again in PowerShell, open the generated directory and start the server.
+
+```powershell
+Set-Location -LiteralPath 'E:\Projects\My API'
+npm.cmd start
+```
+
+Visit [the health endpoint](http://127.0.0.1:3000/health). The example returns `{"name":"my-api","status":"ok"}`. Stop with Ctrl+C. For source changes, use `npm.cmd run dev` to watch the TypeScript file, or run `npm.cmd run build` before restarting the compiled server.
 
 ## Use a separate project workspace
 
@@ -196,7 +224,7 @@ npm.cmd test
 npm.cmd run typecheck
 ```
 
-These checks need no real provider credentials or Telegram connection. The suite uses temporary workspaces, local shell fixtures, simulated model turns and mocked network responses. The separate scripts `modes/planner/test-agent-step.ts` and `modes/planner/test-agent-approval.ts` call live inference and are excluded.
+These checks need no real provider credentials or Telegram connection. The suite uses temporary workspaces, local shell fixtures, simulated model turns and mocked provider responses. The project test runs a real offline npm install and a short-lived loopback server. It needs the packages from KYRO's lockfile in the npm cache. Run `npm.cmd ci` in a fresh checkout to install dependencies and populate the cache. The separate scripts `modes/planner/test-agent-step.ts` and `modes/planner/test-agent-approval.ts` call live inference and are excluded.
 
 ## Runtime behavior
 
