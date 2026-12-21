@@ -1,6 +1,6 @@
 # KYRO engineering progress
 
-The latest milestone is [Phase 7](#phase-7--specification-driven-development). Phases 1B and 1C were pushed together as [1ba7296](https://github.com/inamulmd/KYRO-Autonomous-AI-Software-Engineer./commit/1ba72961e7d9b8c904ed9861c11d9af27acb1974). The GitHub main branch hash matched the local commit.
+The latest milestone is [Phase 8](#phase-8--git-integration-and-code-review). Phases 1B and 1C were pushed together as [1ba7296](https://github.com/inamulmd/KYRO-Autonomous-AI-Software-Engineer./commit/1ba72961e7d9b8c904ed9861c11d9af27acb1974). The GitHub main branch hash matched the local commit.
 
 ## Milestone and objective
 
@@ -462,6 +462,59 @@ The report must contain a passing top-level test for every requirement and no sk
 
 The first runner accepts one directly runnable Node test file. A matching test name and passing report cannot guarantee adequate assertions. Review the test code before approval. Projects and tests run on the host with the user's permissions. A failed run can leave approved edits on disk. Drafts before execution are held in memory. An interruption with uncertain shell effects requires review.
 
-Estimated manual engineering and review effort is four to six developer days. Suggested commit is `feat: trace reviewed feature requirements through implementation and Node acceptance tests`.
+Estimated manual engineering and review effort is four to six developer days. Phase 7 was pushed as [410ffd9](https://github.com/inamulmd/KYRO-Autonomous-AI-Software-Engineer./commit/410ffd91bee3fdd54f0edffd68b972e1052d69c5). GitHub main matched the local commit after all 117 tests passed.
 
 Phase 8 is Git integration and code review. Begin with a read-only Git status view and per-file diffs tied to the selected workspace.
+
+## Phase 8 - Git integration and code review
+
+**Status** | VERIFIED locally on Windows, 21 December 2026.
+
+### Milestone, problem and product value
+
+Give developers per-file review and an approved way to reverse KYRO edits without losing work that existed before the task. A repository diff alone cannot distinguish a developer's unstaged lines from changes KYRO made later in the same file. The task journal retained fingerprints but lacked the prior text needed for restoration.
+
+### Architecture and implementation
+
+The repository view invokes the installed Git executable with separate arguments and literal path handling. Status uses NUL-delimited records. Per-file diffs separate staged and working-tree edits. The existing `diff` dependency renders untracked files, file proposals and reverse patches. Filename-based commit suggestions are local. Branch and worktree creation require approval of the proposed name and base revision. No new package was added.
+
+A separate SQLite table stores the prior text and mode for approved file edits and deletions. The review pairs checkpoints with recorded, executed actions for one owner and task. It combines consecutive writes to a path only when their contents form a consistent history. It rejects unexpected workspace identities, links and changed contents. The existing file executor applies approved inverse operations, preserving Git's index. Completed reversals clear the prior text for the restored file.
+
+### Files changed
+
+| Path | Responsibility |
+|---|---|
+| `modes/git/repository.ts` | Git status, staged and working-tree diffs, branch list and approved branch or worktree creation |
+| `modes/git/review.ts` | Unified diffs, display filtering, file checks and suggested commit messages |
+| `modes/git/checkpoints.ts` | SQLite file history, integrity checks, task summaries, inverse previews and selective rollback |
+| `modes/git/cli.ts`, `modes/cli.ts` | Repository selection, per-file review, change inspection and rollback confirmation |
+| `modes/agent/action-tracker.ts`, `modes/agent/agent.ts` | Block sensitive or binary input and handle exact per-file approvals |
+| `modes/planner/agent-step-executor.ts` | CLI diff previews and selection for distinct file-only batches |
+| `modes/task-store.ts` | Capture before execution and scope review to finished tasks |
+| `modes/telegram.ts` | Private Git inspection, individual file approval, task diffs and single-file rollback |
+| `modes/git/test-git.ts`, `modes/test-telegram.ts`, `package.json` | Disposable Git repositories, worktree isolation, persistence, rollback, Telegram callbacks and test registration |
+| `README.md`, `docs/REPOSITORY.md`, `docs/PROGRESS.md` | Operator commands, source map, evidence and limitations |
+
+### Verification and acceptance
+
+`npm.cmd run typecheck` passed. `node --import tsx --test --test-concurrency=2 modes/git/test-git.ts modes/test-telegram.ts` passed 13 tests. A Windows worktree case initially rejected an unused sibling directory. Both parent paths now use the canonical workspace resolver. A read-only probe on KYRO found the new Git module in status and displayed its untracked diff.
+
+The first full run passed 122 of 124 tests. The offline npm install and provider recovery subprocesses timed out after a prolonged delay. The cause was not confirmed. With unchanged limits, the second `npm.cmd test` run passed all 124 tests in 32 seconds with zero skips, failures or cancellations.
+
+| Criterion | Status | Evidence |
+|---|---|---|
+| Show changes and distinguish existing edits | PASS | A temporary repository had staged and unstaged lines in the same file. The Git view showed both, while the task diff isolated KYRO's addition. |
+| Roll back a multi-file change | PASS | After reopening SQLite, rollback restored a modified file byte for byte, recreated a deletion and removed a KYRO creation. The prior untracked draft, porcelain status and staged index entries were unchanged. |
+| Select files and reject stale approvals | PASS | Only selected actions ran. A change during approval blocked the whole selection before writing. A separate safe file could then be restored. |
+| Preserve intervening edits | PASS | Continuous edits combined correctly. A human change between writes blocked automatic restoration. Hard-linked files were refused. |
+| Branch and worktree isolation | PASS | Real local branches and a separate worktree were created in a disposable repository. The new checkout used committed content while the original branch retained local edits. |
+| Telegram owner and chat | PASS | A mocked private chat displayed the reverse patch. Other users and chats could not approve it. |
+| Live Telegram delivery and non-Windows platforms | NOT TESTED | Local Windows checks and mocked Telegram transport only |
+
+### Remaining risks, effort and next step
+
+Checkpoints store prior text in plaintext. Protect the local database. Secret filtering is heuristic. File rollback cannot undo shell effects or dependency installation. A late filesystem error can leave a partially restored selection. Review the remaining changes before retrying. Git operations require a trusted repository. The current branch controls cover listing and local creation. Switching and deleting existing branches are outside this workflow.
+
+Estimated manual engineering and review effort is four to six developer days. Suggested commit is `feat: review Git changes and selectively roll back approved KYRO file edits`.
+
+The next milestone is Phase 9, browser automation and visual verification. Begin with an isolated local application and verify a user-visible defect before and after a repair.

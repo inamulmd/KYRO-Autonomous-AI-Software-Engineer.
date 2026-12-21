@@ -7,6 +7,7 @@
 | Startup and command routing | `index.ts`, `tui/wakeup.ts`, `modes/cli.ts`, `modes/telegram.ts` | `modes/test-telegram.ts` and local CLI |
 | Provider selection and retries | `ai/model-gateway.ts`, `ai/providers.ts`, `ai/context.ts` | `ai/test-routing.ts`, `ai/test-providers.ts` |
 | Plans, approval and execution | `modes/planner/planner.ts`, `modes/agent/agent.ts`, `modes/agent/tool-executor.ts` | `modes/planner/test-execution.ts`, `modes/agent/test-runtime.ts` |
+| Git and task review | `modes/git/repository.ts`, `modes/git/review.ts`, `modes/git/cli.ts`, `modes/git/checkpoints.ts` | `modes/git/test-git.ts`, `modes/test-telegram.ts` |
 | Feature specifications | `modes/spec/generate.ts`, `modes/spec/specification.ts`, `modes/spec/execute.ts` | `modes/spec/test-specification.ts` |
 | Project memory | `modes/memory/store.ts`, `modes/memory/commands.ts`, `modes/task-store.ts` | `modes/memory/test-memory.ts`, `ai/test-providers.ts` |
 | Task recovery | `modes/task-store.ts` | `modes/test-recovery.ts` |

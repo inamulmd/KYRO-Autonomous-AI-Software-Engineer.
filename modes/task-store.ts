@@ -1,3 +1,4 @@
+import { capture, ChangeReview, initializeCheckpoints } from "./git/checkpoints.js";
 import { specificationSchema, stepsFor, trace } from "./spec/specification.js";
 import { ProjectMemory } from "./memory/store.js";
 import { DatabaseSync } from "node:sqlite";
@@ -91,6 +92,7 @@ export class TaskStore {
       ) STRICT;
       CREATE INDEX IF NOT EXISTS tasks_by_owner ON tasks(owner,updated DESC);
     `);
+    initializeCheckpoints(this.db);
     this.memory=new ProjectMemory(this.db);
   }
 
@@ -130,6 +132,14 @@ export class TaskStore {
     return {data, status:statusOf(row,data), revision:Number(row.revision)};
   }
 
+  changes(owner:string,id:string) {
+    const {data,status}=this.inspect(owner,id);
+    if (!["completed","failed","cancelled","timed_out"].includes(status)) {
+      throw new Error("Wait for the task to finish or resolve its interruption first.");
+    }
+    return new ChangeReview(this.db,owner,data);
+  }
+
   recover(owner: string, id: string): Recovery {
     const item = this.inspect(owner,id);
     if (item.status === "needs_review" && item.data.kind==="repair") {
@@ -164,7 +174,9 @@ export class TaskStore {
       .filter(id=>routing.gateway.allowed(id,identity) && (routing.permittedProviders?.includes(id) ?? true));
     const save = () => {
       const status = task.signal.aborted ? "cancelled" : plan.status === "pending" ? "in_progress" : plan.status;
-      const actions = task.tracker.getActions().map(a=>({
+      const records=task.tracker.getActions();
+      for (const action of records) if (action.status==="running") capture(this.db,owner,action);
+      const actions = records.map(a=>({
         id:a.id, stepId:a.stepId, timestamp:a.timestamp.getTime(), path:a.path,
         type:a.type, status:a.status, userApproved:a.userApproved, evidence:a.evidence,
         toolCallId:a.details.toolCallId, effectHash:actionDigest(a),

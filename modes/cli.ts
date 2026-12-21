@@ -1,3 +1,4 @@
+import { inspectGit,reviewTask } from "./git/cli.js";
 import { review } from "./spec/specification.js";
 import path from "node:path";
 import { statSync } from "node:fs";
@@ -69,9 +70,25 @@ async function runCLI(store: TaskStore) {
   let mode;
   let workspace=process.cwd();
   for (;;) {
-    mode = await text({ message: "Choose new, repair, spec, repo, memory, chat, agent, planner, /tasks, /resume ID, /cancel ID or /providers", placeholder: "planner" });
+    mode = await text({ message: "Choose new, repair, spec, repo, git, memory, chat, agent, planner, /changes ID, /rollback ID, /tasks, /resume ID, /cancel ID or /providers", placeholder: "planner" });
     if (typeof mode !== "string") return;
     const [command, id] = mode.trim().split(/\s+/);
+    if (command==="git" || command==="/git" || command==="/changes" || command==="/rollback") {
+      try {
+        if (command==="/changes" || command==="/rollback") {
+          if (!id) throw new Error("Provide the task ID from /tasks.");
+          const review=store.changes("cli",id);
+          await withCancellation(signal=>reviewTask(review,command==="/rollback",signal));
+        } else {
+          const root=id ? mode.trim().replace(/^\/?git\s+/,"") :
+            await text({message:"Absolute Git repository root",initialValue:process.cwd()});
+          if (typeof root==="string") await inspectGit(root);
+        }
+      } catch (error) {
+        console.error(error instanceof Error ? redact(error.message) : "Review unavailable.");
+      }
+      continue;
+    }
     if (command==="spec" || command==="/spec" || command==="/replan") {
       try {
         const replan=command==="/replan";

@@ -1,3 +1,4 @@
+import { assertReviewable, fileAction } from "../git/review.js";
 import { redact } from "../../ai/providers.js";
 import { createHash, randomUUID } from "node:crypto";
 import type { ActionLog, ActionStatus } from "./types.js";
@@ -37,6 +38,7 @@ export class ActionTracker {
       throw new Error("Invalid initial action status");
     }
     const details = { ...entry.details };
+    if (fileAction(entry)) assertReviewable(entry.path,details.before,details.after);
     if (entry.type === "code_analysis" && details.after) details.after = redact(details.after);
     // Never request approval for an operation whose exact contents cannot be displayed.
     if ([entry.path, this.workspace, ...Object.values(details)].some(v => v && redact(v) !== v)) {

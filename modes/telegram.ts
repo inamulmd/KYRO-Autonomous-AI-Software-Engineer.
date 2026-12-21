@@ -1,3 +1,6 @@
+import { GitRepository } from "./git/repository.js";
+import { reviewActions } from "./git/review.js";
+import type { Approval } from "./agent/agent.js";
 import { review, trace } from "./spec/specification.js";
 import { memoryCommand } from "./memory/commands.js";
 import { RepositorySession } from "./repository/commands.js";
@@ -57,13 +60,13 @@ function requestActionApproval(
   workspace: string,
   signal: AbortSignal,
 ): Promise<boolean> {
-  const id = randomUUID();
-  const expires = Date.now() + approvalMs;
-  const description = actions.map(a =>
-    JSON.stringify({ type: a.type, path: a.path, command: a.details.command,
-      before: a.details.before, after: a.details.after })
-  ).join("\n");
-  const prompt = `Plan ${planId}\nWorkspace ${workspace}\nApprove changes?\n${description}`;
+  const prompt = `Plan ${planId}\nWorkspace ${workspace}\nApprove changes?\n${reviewActions(actions)}`;
+  return requestReview(bot,chatId,planId,prompt,signal);
+}
+
+function requestReview(bot:Telegraf,chatId:number,planId:string,prompt:string,signal:AbortSignal):Promise<boolean> {
+  const id=randomUUID();
+  const expires=Date.now()+approvalMs;
   if (signal.aborted || redact(prompt) !== prompt) return Promise.resolve(false);
 
   return new Promise(resolve => {
@@ -123,9 +126,21 @@ export async function startTelegramBot(store = new TaskStore()): Promise<void> {
           void bot.telegram.sendMessage(entry.chatId,
             error.message + "\nUse /resume " + planId + " or /cancel " + planId).catch(cancel);
         });
+        const approve:Approval=(actions,signal)=>requestActionApproval(bot,entry.chatId,actions,planId,entry.workspacePath,signal);
+        approve.selectFiles=async (actions,signal)=>{
+          const chosen:string[]=[];
+          await bot.telegram.sendMessage(entry.chatId,"Review each file. Approving only some applies those files and stops the task.");
+          for (const [i,action] of actions.entries()) {
+            signal.throwIfAborted();
+            if (await requestReview(bot,entry.chatId,planId,
+              "Plan "+planId+" in "+entry.workspacePath+"\nFile "+(i+1)+" of "+actions.length+"\n"+reviewActions([action]),signal)) {
+              chosen.push(action.id);
+            }
+          }
+          return chosen;
+        };
         const completedPlan = await entry.planner.runPlan(
-          planId,
-          (actions, signal) => requestActionApproval(bot, entry.chatId, actions, planId, entry.workspacePath, signal),
+          planId,approve,
           entry.workspacePath,
           { signal: entry.controller.signal, routing: entry.routing },
         );
@@ -182,6 +197,40 @@ export async function startTelegramBot(store = new TaskStore()): Promise<void> {
   }
 
   const owner = (userId:number,chatId:number) => "telegram:"+userId+":"+chatId;
+  bot.command(["git","changes","rollback"],async ctx=>{
+    if (!isOwner(ctx.from.id) || ctx.chat.type!=="private") return ctx.reply("Use the owner's private chat.");
+    const input=ctx.message.text.replace(/^\/\w+(?:@\w+)?\s*/,"").trim();
+    const command=ctx.message.text.split(/[@\s]/)[0];
+    try {
+      let output:string;
+      if (command==="/git") {
+        const [query,workspace,...extra]=input.split(/\r?\n/);
+        if (!workspace || !/^workspace:\s*/i.test(workspace) || extra.length) {
+          return ctx.reply("Use /git status, /git branches or /git diff PATH. Add workspace: ABSOLUTE_PATH on the next line.");
+        }
+        const repo=new GitRepository(workspace.replace(/^workspace:\s*/i,"").trim());
+        output=query==="branches" ? repo.branches() : query?.startsWith("diff ") ?
+          repo.diff(query.slice(5)) : repo.status().summary;
+      } else {
+        const id=input.split(/\s+/)[0]!;
+        const file=input.slice(id.length).trim();
+        const review=store.changes(owner(ctx.from.id,ctx.chat.id),id);
+        if (command==="/rollback") {
+          if (!file) return ctx.reply("Use /rollback TASK_ID PATH to review one reverse diff.");
+          const controller=new AbortController();
+          // Return control to the bot so the owner can answer the approval prompt.
+          const chat=ctx.chat.id;
+          void review.rollback([file],preview=>requestReview(bot,chat,id,preview,controller.signal),controller.signal)
+            .then(files=>ctx.reply(files.length ? "Restored "+file : "Rollback cancelled."))
+            .catch(()=>ctx.reply("Rollback stopped. Check the file and task.")).catch(()=>{});
+          return;
+        }
+        output=file ? review.diff(file) : review.summary();
+      }
+      if (output.length>3800) return ctx.replyWithDocument({source:Buffer.from(output),filename:"kyro-review.txt"});
+      return ctx.reply(output || "No differences.");
+    } catch { return ctx.reply("Review unavailable. Check the workspace, task ID and file path."); }
+  });
   bot.command("memory",async ctx=>{
     if (!isOwner(ctx.from.id) || ctx.chat.type!=="private") return ctx.reply("Use the owner's private chat.");
     const input=ctx.message.text.replace(/^\/memory(?:@\w+)?\s*/,"").trim();
@@ -263,7 +312,7 @@ export async function startTelegramBot(store = new TaskStore()): Promise<void> {
         "/help - Show commands\n" +
         "/ping - Check the bot\n" +
         "/id - Show your Telegram user ID\n" +
-        "/new node-ts NAME PATH - Create and verify an HTTP project\n/repair PATH - Check and repair a trusted TypeScript project\n/memory - Manage workspace notes in private chat\n/repo - Inspect repository in private chat\n/spec <goal> - Review a feature specification in private chat\n/revise ID feedback - Revise a draft\n/replan ID feedback - Replan after a failed check\n/plan <goal> - Generate and run a plan\n/cancel <plan ID> - Stop a plan\n/tasks - Saved tasks\n/task <plan ID> - Review task\n/resume <plan ID> - Resume paused or interrupted work\n/model help - Model settings\n/providers - Provider health",
+        "/new node-ts NAME PATH - Create and verify an HTTP project\n/repair PATH - Check and repair a trusted TypeScript project\n/memory - Manage workspace notes in private chat\n/git - Review Git status and diffs\n/changes ID - Review KYRO file changes\n/rollback ID PATH - Review a reverse diff\n/repo - Inspect repository in private chat\n/spec <goal> - Review a feature specification in private chat\n/revise ID feedback - Revise a draft\n/replan ID feedback - Replan after a failed check\n/plan <goal> - Generate and run a plan\n/cancel <plan ID> - Stop a plan\n/tasks - Saved tasks\n/task <plan ID> - Review task\n/resume <plan ID> - Resume paused or interrupted work\n/model help - Model settings\n/providers - Provider health",
     );
   });
 
@@ -274,7 +323,7 @@ export async function startTelegramBot(store = new TaskStore()): Promise<void> {
         "/help - Show commands\n" +
         "/ping - Check the bot\n" +
         "/id - Show your Telegram user ID\n" +
-        "/new node-ts NAME PATH - Create and verify an HTTP project\n/repair PATH - Check and repair a trusted TypeScript project\n/repo - Inspect repository in private chat\n/spec <goal> - Review a feature specification in private chat\n/revise ID feedback - Revise a draft\n/replan ID feedback - Replan after a failed check\n/plan <goal> - Generate and run a plan\n/cancel <plan ID> - Stop a plan\n/tasks - Saved tasks\n/task <plan ID> - Review task\n/resume <plan ID> - Resume paused or interrupted work\n/model help - Model settings\n/providers - Provider health",
+        "/new node-ts NAME PATH - Create and verify an HTTP project\n/repair PATH - Check and repair a trusted TypeScript project\n/git - Review Git status and diffs\n/changes ID - Review KYRO file changes\n/rollback ID PATH - Review a reverse diff\n/repo - Inspect repository in private chat\n/spec <goal> - Review a feature specification in private chat\n/revise ID feedback - Revise a draft\n/replan ID feedback - Replan after a failed check\n/plan <goal> - Generate and run a plan\n/cancel <plan ID> - Stop a plan\n/tasks - Saved tasks\n/task <plan ID> - Review task\n/resume <plan ID> - Resume paused or interrupted work\n/model help - Model settings\n/providers - Provider health",
     );
   });
 

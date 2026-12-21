@@ -1,15 +1,22 @@
-import { confirm } from "@clack/prompts";
+import { reviewActions } from "../git/review.js";
+import { confirm, multiselect } from "@clack/prompts";
 import { TaskRun, type Approval } from "../agent/agent.js";
 import type { PlanStep } from "./types.js";
 
 export const approveCLI: Approval = async (actions, signal) => {
-  for (const a of actions) {
-    console.log(JSON.stringify({
-      task: a.taskId, workspace: a.workspace, type: a.type, path: a.path, command: a.details.command,
-      before: a.details.before, after: a.details.after,
-    }, null, 2));
-  }
+  console.log("Task",actions[0]?.taskId,"in",actions[0]?.workspace);
+  console.log(reviewActions(actions));
   return await confirm({ message: "Approve these actions?", signal }) === true;
+};
+
+approveCLI.selectFiles=async (actions,signal)=>{
+  console.log("Task",actions[0]?.taskId,"in",actions[0]?.workspace);
+  console.log(reviewActions(actions));
+  const chosen=await multiselect({
+    message:"Select files to approve. A partial selection applies those files and stops the task.",
+    options:actions.map(a=>({value:a.id,label:a.type+" "+a.path})),required:false,signal,
+  });
+  return Array.isArray(chosen) ? chosen : [];
 };
 
 export async function executePlannerStep(

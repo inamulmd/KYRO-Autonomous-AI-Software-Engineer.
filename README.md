@@ -7,7 +7,7 @@ A local TypeScript AI coding assistant with CLI and Telegram interfaces. It supp
 ## Features
 
 - **Task recovery** saves Agent and Planner progress locally and lets you review interrupted tasks before resuming.
-- **CLI modes:** new project, repair, specification, repository inspection, memory, chat, agent, and planner.
+- **CLI modes:** new project, repair, specification, repository inspection, Git review, memory, chat, agent, and planner.
 - **Planner:** generates a multi-step plan from a natural-language goal and tracks step dependencies and status.
 - **Agent tools:** inspect files and directories and stage file/folder changes.
 - **Approvals:** staged file changes and shell commands require approval before they are applied or run.
@@ -73,9 +73,10 @@ Choose **CLI**, **Telegram**, or **Exit** from the startup menu.
 
 ### CLI
 
-Choose **CLI**, then select `new`, `repair`, `spec`, `repo`, `memory`, `chat`, `agent`, or `planner`.
+Choose **CLI**, then select `new`, `repair`, `spec`, `repo`, `git`, `memory`, `chat`, `agent`, or `planner`.
 
 - **spec** prepares a reviewable feature specification with requirements, target files and acceptance tests.
+- **git** inspects Git changes, branches and worktrees. Use `/changes ID` or `/rollback ID` for a completed task.
 - **memory** saves and reviews project notes for later Agent and Planner tasks.
 - **repo** maps a project, finds references and ranks code and tests for a change request.
 - **repair** checks a trusted TypeScript application and proposes a correction when a check fails.
@@ -97,6 +98,8 @@ Available commands:
 - `/id` — show your numeric Telegram user ID.
 - `/memory help` explains private project notes and workspace selection.
 - `/repo map` shows the repository structure in the owner's private chat. Add `workspace: ABSOLUTE_PATH` on the next line.
+- `/git status`, `/git branches` and `/git diff PATH` inspect a Git repository. Add `workspace: ABSOLUTE_PATH` on the next line.
+- `/changes ID` lists the task's file changes. Append a file path to view its diff. Use `/rollback ID PATH` to review one reverse diff in the owner's private chat.
 - `/spec <goal>` drafts a feature specification in the owner's private chat. Add `workspace: ABSOLUTE_PATH` on a new line.
 - `/plan <goal>` — generate and run a plan after approval.
 
@@ -109,6 +112,24 @@ Example:
 Use `/cancel <plan ID>` to stop a pending or running plan. Plan and action approvals expire after five minutes. Use a private chat. Telegram receives the action details, including file contents for review. Large proposals are attached as text documents. Use the local CLI for private work.
 
 The bot first displays the proposed plan. Approving the plan starts execution; individual staged actions are shown with **Approve actions** and **Reject actions** buttons. Keep the terminal running while using the bot. The Agent and shell commands run on the machine hosting the Node.js process, not inside Telegram.
+
+## Review Git and undo KYRO file changes
+
+At the CLI mode prompt, enter `git` to choose a Git repository root, or use `git E:\Projects\Checkout`. Select a file to see staged and working-tree diffs separately. The two status columns show the index and working tree. `??` means untracked. KYRO treats a rename as a deletion and an addition. Suggested commit messages are based on filenames. Review and edit the suggestion before using it.
+
+The CLI can list branches and worktrees, create a local branch at the reviewed HEAD, or create a new branch in an isolated worktree. Choose a new sibling directory for the worktree. Both creation options require confirmation. The existing checkout stays on its branch. The new worktree starts at the committed revision and excludes uncommitted edits. To work there, enter `agent`, `planner` or `spec` followed by the new absolute path. The Git review commands do not stage, commit, push, merge, switch or delete branches.
+
+### Review a KYRO task
+
+1. Inspect the unified diff before approving a file operation. For Agent batches containing only distinct file targets, choose which files to apply. A partial selection writes only those files and stops the task with a failed status so dependent steps cannot assume full completion. Mixed shell and file batches, project setup and repair rounds retain whole-batch approval.
+2. Use `/tasks` to find a task ID. At the CLI mode prompt, use `/changes ID` to see its file changes separately from the rest of the workspace. Telegram supports `/changes ID` for the summary and `/changes ID PATH` for a file. These commands require the same owner and a finished task.
+3. Use `/rollback ID` in the CLI, select files, inspect the reverse diff and confirm. In private Telegram, use `/rollback ID PATH` and confirm the single-file preview. Telegram receives review details. Use the CLI for private projects.
+
+KYRO records the text immediately before an approved file change and verifies the result against its saved fingerprint. This preserves edits that were already in the working tree, including unstaged edits to the same file. Rollback leaves Git's index alone. A later edit, an intervening change between KYRO writes, a linked file or a replaced workspace can block rollback. Keep the user changes and resolve such conflicts manually.
+
+**Scope and privacy.** Only file-tool creates, edits and deletions with confirmed execution and local checkpoints are eligible. Shell effects, dependency installs, build output and created directories remain. Older tasks lack these checkpoints. KYRO checks all selected paths before starting and rechecks each operation. A filesystem error or cancellation during application can leave a partial rollback. Run `/changes ID` again to see what remains.
+
+Prior text for edits and deletions is stored unencrypted in a separate table in `~/.kyro/tasks.sqlite`. Restoring a path clears its saved text from that table. Other checkpoint text persists across restarts. Protect this database and its backups. Filters reject common sensitive paths, recognized credentials and binary inputs, but they cannot recognize every secret. Work only in trusted repositories. Git configuration, filters and approved project commands can run local code.
 
 ## Build a feature from a specification
 
@@ -324,7 +345,7 @@ Use the CLI mode prompt or the original owner and chat in Telegram. Each interfa
 3. For an `interrupted` task, use `/resume ID`. CLI asks for confirmation. KYRO checks previous file results, skips completed steps and gives the next model a summary of verified work. Every new mutation needs fresh approval. The original time limit continues while the app is closed.
 4. If you see `needs_review`, a shell command might have run. KYRO blocks resume. Inspect its effects and any processes still running, then cancel the record and start a new task for the remaining work. A changed or missing verified file also blocks recovery. Cancellation does not undo changes.
 
-Keep the local database and pause records private. The database stores goals, plan text, step results, file paths, approval metadata, fingerprints and routing history in plaintext. The action records omit raw file contents, shell commands and output. Goals or results can still include sensitive project text. Chat conversations and proposals awaiting initial plan approval do not survive a restart.
+Keep the local database and pause records private. The database stores goals, plan text, step results, file paths, approval metadata, fingerprints and routing history in plaintext. The action records omit raw file contents, shell commands and output. The separate rollback table retains prior file text as described in [Git review](#review-git-and-undo-kyro-file-changes). Goals or results can still include sensitive project text. Chat conversations and proposals awaiting initial plan approval do not survive a restart.
 
 ## Development checks
 
@@ -335,7 +356,7 @@ npm.cmd test
 npm.cmd run typecheck
 ```
 
-These checks need no real provider credentials or Telegram connection. The suite uses temporary workspaces, local shell fixtures, simulated model turns and mocked provider responses. The project test runs a real offline npm install and a short-lived loopback server. It needs the packages from KYRO's lockfile in the npm cache. Run `npm.cmd ci` in a fresh checkout to install dependencies and populate the cache. The separate scripts `modes/planner/test-agent-step.ts` and `modes/planner/test-agent-approval.ts` call live inference and are excluded.
+These checks need no real provider credentials or Telegram connection. The suite uses temporary workspaces, local shell fixtures, simulated model turns and mocked provider responses. Git tests use local temporary repositories and worktrees without contacting a remote. The project test runs a real offline npm install and a short-lived loopback server. It needs the packages from KYRO's lockfile in the npm cache. Run `npm.cmd ci` in a fresh checkout to install dependencies and populate the cache. The separate scripts `modes/planner/test-agent-step.ts` and `modes/planner/test-agent-approval.ts` call live inference and are excluded.
 
 ## Runtime behavior
 

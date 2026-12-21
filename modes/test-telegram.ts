@@ -17,6 +17,8 @@ test("overlapping plan callbacks start once and acknowledge each press once", {t
   const { startTelegramBot } = await import("./telegram.js");
   let bot!: Telegraf;
   const replies:string[]=[];
+  let restored!:()=>void;
+  const rolledBack=new Promise<void>(resolve=>{restored=resolve;});
   let planId = "";
   let runs = 0;
   let acknowledgements = 0;
@@ -43,6 +45,7 @@ test("overlapping plan callbacks start once and acknowledge each press once", {t
   });
   t.mock.method(Telegram.prototype, "callApi", async (method: string, payload: {text?:string;reply_markup?:{inline_keyboard:{callback_data:string}[][]}}) => {
     if (payload.text) replies.push(payload.text);
+    if (payload.text==="Restored a.txt") restored();
     if (method === "sendDocument" && payload.reply_markup) {
       projectButton=payload.reply_markup.inline_keyboard[0]![1]!.callback_data;
     }
@@ -200,4 +203,19 @@ test("overlapping plan callbacks start once and acknowledge each press once", {t
   t.after(() => fs.rmSync(cliRoot, {recursive:true,force:true}));
   await new TaskRun(goal,cliRoot,async () => true,{infer}).step(goal,goal);
   assert.deepEqual(fs.readFileSync(path.join(root,"a.txt")),fs.readFileSync(path.join(cliRoot,"a.txt")));
+  await t.test("Telegram rollback requires the original private owner and an explicit confirmation",async()=>{
+    const undo={...message,text:"/rollback "+planId+" a.txt",entities:[{type:"bot_command" as const,offset:0,length:9}]};
+    actionButton="";
+    await bot.handleUpdate({update_id:31,message:{...undo,from:{...from,id:88}}});
+    assert.equal(actionButton,"");
+    await bot.handleUpdate({update_id:32,message:undo});
+    assert.match(replies.at(-1) ?? "",/-same/);
+    assert.ok(actionButton);
+    await pressAction(33,99);
+    await pressAction(34,23,88);
+    assert.equal(fs.readFileSync(path.join(root,"a.txt"),"utf8"),"same");
+    await pressAction(35);
+    await rolledBack;
+    assert.equal(fs.existsSync(path.join(root,"a.txt")),false);
+  });
 });

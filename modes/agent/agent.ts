@@ -1,3 +1,4 @@
+import { fileAction } from "../git/review.js";
 import { RepositoryIndex } from "../repository/index.js";
 import { hints } from "../repository/retrieve.js";
 import type { SavedTask } from "../task-store.js";
@@ -21,7 +22,10 @@ export interface Call {
 }
 export type Infer = (messages: ModelMessage[], tools: ToolSet, signal: AbortSignal) =>
   Promise<{ text: string; calls: Call[] }>;
-export type Approval = (actions: ActionLog[], signal: AbortSignal) => Promise<boolean>;
+export interface Approval {
+  (actions:ActionLog[],signal:AbortSignal):Promise<boolean>;
+  selectFiles?:(actions:ActionLog[],signal:AbortSignal)=>Promise<readonly string[]>;
+}
 
 export interface RunOptions {
   signal?: AbortSignal;
@@ -187,16 +191,27 @@ export class TaskRun {
       if (new Set(keys).size !== keys.length || keys.some(key => this.effects.has(key))) {
         throw new Error("Repeated operation blocked");
       }
-      const accepted = await limited(signal, options.approvalMs ?? 300_000, "Approval",
-        current => this.approve([...pending], current));
-      if (accepted !== true) throw new Error("Actions rejected");
+      const select=this.approve.selectFiles;
+      const independent=select && pending.length>1 && pending.every(fileAction) &&
+        new Set(pending.map(a=>a.path.toLowerCase())).size===pending.length;
+      const accepted=await limited(signal,options.approvalMs ?? 300_000,"Approval",async current=>{
+        if (independent) return select([...pending],current);
+        return await this.approve([...pending],current)===true ? pending.map(a=>a.id) : [];
+      });
+      signal.throwIfAborted();
+      const ids=new Set(accepted);
+      if (!ids.size || ids.size!==accepted.length || accepted.some(id=>!pending.some(a=>a.id===id))) {
+        throw new Error("Actions rejected");
+      }
       beforeExecution?.();
-      for (const action of pending) tracker.updateStatus(action.id, "approved");
+      for (const action of pending) tracker.updateStatus(action.id,ids.has(action.id) ? "approved" : "rejected");
       for (const [i, action] of pending.entries()) {
+        if (!ids.has(action.id)) continue;
         signal.throwIfAborted();
         this.effects.add(keys[i]!);
-        await this.executor.executeApproved(action.id, signal, options.shellMs ?? 30_000);
+        await this.executor.executeApproved(action.id,signal,options.shellMs ?? 30_000);
       }
+      if (ids.size!==pending.length) throw new Error("Applied selected files only. Remaining actions rejected. Task stopped.");
     } finally {
       this.executor.clearStaging();
     }
