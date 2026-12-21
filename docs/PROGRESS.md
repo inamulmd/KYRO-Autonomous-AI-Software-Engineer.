@@ -1,6 +1,6 @@
 # KYRO engineering progress
 
-The latest milestone is [Phase 6](#phase-6--persistent-project-memory). Phases 1B and 1C were pushed together as [1ba7296](https://github.com/inamulmd/KYRO-Autonomous-AI-Software-Engineer./commit/1ba72961e7d9b8c904ed9861c11d9af27acb1974). The GitHub main branch hash matched the local commit.
+The latest milestone is [Phase 7](#phase-7--specification-driven-development). Phases 1B and 1C were pushed together as [1ba7296](https://github.com/inamulmd/KYRO-Autonomous-AI-Software-Engineer./commit/1ba72961e7d9b8c904ed9861c11d9af27acb1974). The GitHub main branch hash matched the local commit.
 
 ## Milestone and objective
 
@@ -409,6 +409,59 @@ The Planner and Agent include up to five active notes within a 1,500-byte UTF-8 
 
 The local database is unencrypted. Secret detection is heuristic and cannot identify arbitrary unlabeled credentials. Word overlap can miss paraphrases. Expiry is time-based or manual. Code changes do not invalidate notes automatically. A solution is marked verified by its author. Moving a directory can leave old records inaccessible. Deleting a note cannot remove copies already sent to models or Telegram.
 
-Estimated manual implementation and review effort is two to four developer days. The Phase 6 commit is `feat: persist and retrieve owner-scoped project memory`.
+Estimated manual implementation and review effort is two to four developer days. Phase 6 was pushed as [68f26b7](https://github.com/inamulmd/KYRO-Autonomous-AI-Software-Engineer./commit/68f26b767e69f4faf71565a0a6987b0521cb8d2b) with the message `feat: persist and retrieve owner-scoped project memory`.
 
 Phase 7 is specification-driven development. Begin with a reviewable feature specification and acceptance criteria linked to planned steps while retaining the lightweight path for simple requests.
+
+## Phase 7 - Specification-driven development
+
+**Status** | VERIFIED locally on Windows, 21 December 2026.
+
+### Milestone, problem and product value
+
+Turn a feature request into a reviewable product specification, technical design and dependency graph. The basic planner recorded step completion without a direct link from an acceptance criterion to a file and an observed check. Developers can now review that link before execution, request revisions and inspect evidence later.
+
+### Architecture and implementation
+
+The explicit `spec` workflow uses the existing routing session, scoped memory, repository hints, Agent file tools, approval flow and SQLite task journal. Standard Agent and Planner requests retain their existing paths. No additional package was required.
+
+The schema rejects missing requirement coverage, unknown dependencies, cycles, duplicate targets and unsupported test paths. A draft can be revised up to version six. Approval starts execution. The optional CLI document batch creates three new Markdown files. Implementation tasks run when their dependencies finish. Agent changes are limited to reviewed targets. A dedicated step writes acceptance tests and a final, separately approved command runs them with the Node TAP reporter.
+
+The report must contain a passing top-level test for every requirement and no skips, cancellations, failures or pending tests. KYRO checks the expected files before and after the run. Replanning uses observed failures and user feedback to generate a new draft with a new approval ID. Once the approved tests have run, a correction retains the original criteria, test path and content hash. The original failed task remains available. Saved provider restrictions still apply.
+
+### Files changed
+
+| Path | Responsibility |
+|---|---|
+| `modes/spec/specification.ts` | Schemas, graph validation, review text, Markdown artifacts, task mapping, test results and trace |
+| `modes/spec/generate.ts` | Structured generation, repository and memory hints, prior observations and user feedback |
+| `modes/spec/execute.ts` | Approved document creation, scoped implementation, test preparation, input checks and Node verification |
+| `modes/planner/types.ts`, `modes/planner/planner.ts` | Optional specification, revision lifecycle, execution and recovery |
+| `modes/planner/agent-step-executor.ts`, `modes/agent/agent.ts` | Step context, permitted targets and fixed actions using normal approval and tool limits |
+| `modes/task-store.ts` | Checkpoint compatibility, graph consistency, provider restrictions and saved evidence |
+| `modes/cli.ts`, `modes/telegram.ts` | Feature requests, review, revision, cancellation and failure follow-up |
+| `modes/spec/test-specification.ts`, `modes/test-telegram.ts` | Checkout fixture, interruption, real Node verification, failure recovery and owner callbacks |
+| `package.json` | Regression coverage and a three-file concurrency limit |
+| `README.md`, `docs/REPOSITORY.md`, `docs/PROGRESS.md` | Usage, implementation map and milestone evidence |
+
+### Verification and acceptance
+
+`npm.cmd run typecheck` passed. `node --import tsx --test modes/spec/test-specification.ts` passed all seven focused cases. An initial full run passed 116 of 117 tests. A recovery subprocess exceeded its 20-second limit with the suite running concurrently. `node --import tsx --test modes/test-recovery.ts` passed all seven recovery tests, including the affected case in 2.1 seconds. The suite now runs at most three test files at once. Specification generation and execution load on demand. Existing timeouts are unchanged. The final `npm.cmd test` run passed all 117 tests in 101.3 seconds, with no failures, skips or cancellations.
+
+| Criterion | Status | Evidence |
+|---|---|---|
+| Convert a realistic request to a reviewable specification | PASS | The checkout fixture specified a ten percent discount, negative-price validation, integer pricing and two dependent implementation files. Review and feedback preceded all writes. |
+| Trace each requirement through execution and verification | PASS | R1 linked T1 and pricing.mjs to the discount check. R2 linked T2 and checkout.mjs to the negative-price check. Both labeled tests passed in a real Node process. |
+| Adapt after a failed check | PASS | A deliberately incorrect rate failed R1. The revised plan changed only pricing.mjs and passed both original tests. The test file stayed byte-identical. |
+| Approval and scope | PASS | Rejected document writes, cancellation, unexpected shell calls, unrelated file changes and changed inputs during test approval were blocked. |
+| Resume | PASS | A child process exited after the pricing step. A new Planner restored the approved graph, skipped the completed write and finished the two checks. |
+| Telegram review | PASS | A private owner could revise the draft and cancel its replacement. Old approval callbacks did not start execution. |
+| Live model quality and Telegram delivery | NOT TESTED | Provider responses, generated tool calls and Telegram transport used offline fixtures. |
+
+### Remaining risks, effort and next step
+
+The first runner accepts one directly runnable Node test file. A matching test name and passing report cannot guarantee adequate assertions. Review the test code before approval. Projects and tests run on the host with the user's permissions. A failed run can leave approved edits on disk. Drafts before execution are held in memory. An interruption with uncertain shell effects requires review.
+
+Estimated manual engineering and review effort is four to six developer days. Suggested commit is `feat: trace reviewed feature requirements through implementation and Node acceptance tests`.
+
+Phase 8 is Git integration and code review. Begin with a read-only Git status view and per-file diffs tied to the selected workspace.

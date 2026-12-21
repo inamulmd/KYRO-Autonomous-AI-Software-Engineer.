@@ -168,7 +168,7 @@ export class TaskRun {
     this.verifyFiles(this.tracker.getActions());
   }
 
-  private async applyPending() {
+  private async applyPending(files?:readonly string[],beforeExecution?:()=>void) {
     const pending = this.tracker.getPendingMutations();
     if (!pending.length) return;
     const { options, signal, tracker } = this;
@@ -179,6 +179,10 @@ export class TaskRun {
     const exception = /\bother files?\b/i.test(this.goal) &&
       pending.every(a => a.type === "file_create" && a.path === allowedName);
     try {
+      if (files && pending.some(a=>!["file_create","file_modify"].includes(a.type) ||
+        !files.includes(a.path) || a.details.before===a.details.after)) {
+        throw new Error("Specification steps require changed files within the reviewed targets");
+      }
       if (readOnly || (forbidden && !exception)) throw new Error("Read-only policy forbids changes");
       if (new Set(keys).size !== keys.length || keys.some(key => this.effects.has(key))) {
         throw new Error("Repeated operation blocked");
@@ -186,6 +190,7 @@ export class TaskRun {
       const accepted = await limited(signal, options.approvalMs ?? 300_000, "Approval",
         current => this.approve([...pending], current));
       if (accepted !== true) throw new Error("Actions rejected");
+      beforeExecution?.();
       for (const action of pending) tracker.updateStatus(action.id, "approved");
       for (const [i, action] of pending.entries()) {
         signal.throwIfAborted();
@@ -197,7 +202,32 @@ export class TaskRun {
     }
   }
 
-  async step(prompt: string, requirement: string): Promise<string> {
+  // Deterministic specification steps use the same approval and execution path as model tools.
+  async runFixed(stage:()=>void,beforeExecution?:()=>void) {
+    this.signal.throwIfAborted();
+    try {
+      stage();
+      const pending=this.tracker.getPendingMutations();
+      if (!pending.length) throw new Error("No actions staged");
+      this.toolCount+=pending.length;
+      if (this.toolCount>(this.options.maxTools ?? 80)) throw new Error("Tool budget exhausted");
+      await this.applyPending(undefined,beforeExecution);
+    } catch (error) {
+      this.discardPending(error);
+      throw error;
+    }
+  }
+
+  private discardPending(error:unknown) {
+    for (const action of this.tracker.getActions()) {
+      if (action.status==="approved") this.tracker.updateStatus(action.id,"cancelled");
+      if (action.status==="pending") this.tracker.updateStatus(action.id,this.signal.aborted ?
+        "cancelled" : error instanceof Error && error.message==="Approval timed out" ? "expired" : "rejected");
+    }
+    this.executor.clearStaging();
+  }
+
+  async step(prompt: string, requirement: string, files?:readonly string[]): Promise<string> {
     const { tracker, signal, options } = this;
     const local = createAgentTools(this.executor);
     const tools: ToolSet = Object.fromEntries(Object.entries(local).map(
@@ -282,7 +312,7 @@ export class TaskRun {
           if (!action) throw new Error("Tool blocked or missing observation");
           return action.id;
         });
-        await this.applyPending();
+        await this.applyPending(files);
         messages.push({role: "assistant", content: turn.calls.map(({toolCallId, toolName, input}) =>
           ({type: "tool-call", toolCallId, toolName, input}))});
         messages.push({role: "tool", content: turn.calls.map(({toolCallId, toolName}, i) => {
@@ -296,12 +326,7 @@ export class TaskRun {
       }
       throw new Error("Turn budget exhausted");
     } catch (error) {
-      for (const action of tracker.getActions()) {
-        if (action.status === "approved") tracker.updateStatus(action.id, "cancelled");
-        if (action.status === "pending") tracker.updateStatus(action.id, signal.aborted ?
-          "cancelled" : error instanceof Error && error.message === "Approval timed out" ? "expired" : "rejected");
-      }
-      this.executor.clearStaging();
+      this.discardPending(error);
       throw error;
     }
   }

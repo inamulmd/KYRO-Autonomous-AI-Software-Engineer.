@@ -161,6 +161,41 @@ test("overlapping plan callbacks start once and acknowledge each press once", {t
     assert.match(replies.at(-1) ?? "",/Invoice uses queueing/);
     assert.equal(store.memory.list("cli",root).length,0);
   });
+  await t.test("private specification revision invalidates the first approval and allows cancellation",async t=>{
+    const spec={product:"Add discounts",design:"Calculate integer prices",testFile:"pricing.test.mjs",
+      requirements:[{id:"R1",description:"Discount",acceptance:"Reduce the total by ten percent"}],
+      tasks:[{id:"T1",description:"Implement price calculation",requirements:["R1"],files:["pricing.mjs"],dependencies:[]}]};
+    let drafts=0;
+    t.mock.method(globalThis,"fetch",async()=>{
+      drafts++;
+      return Response.json({id:"test",model:"test",created:1,object:"chat.completion",
+        choices:[{index:0,message:{role:"assistant",content:JSON.stringify(spec)},finish_reason:"stop"}],
+        usage:{prompt_tokens:65,completion_tokens:30,total_tokens:95}});
+    });
+    const send=(update_id:number,command:string,id=42)=>bot.handleUpdate({update_id,message:{
+      ...message,from:{...from,id},text:command,entities:[{type:"bot_command" as const,offset:0,length:command.indexOf(" ")}],
+    }});
+    const request="/spec Add checkout discounts\nworkspace: "+root;
+    await send(25,request,88);
+    assert.equal(drafts,0);
+    await send(26,request);
+    const first=replies.findLast(r=>r.startsWith("Plan plan_"))!;
+    assert.match(first,/Specification revision 1/);
+    assert.match(first,/Reduce the total/);
+    const original=first.split("\n")[0]!.split(" ")[1]!;
+    await send(27,"/revise "+original+" Use cents");
+    const second=replies.findLast(r=>r.startsWith("Plan plan_"))!;
+    assert.match(second,/Specification revision 2/);
+    const revised=second.split("\n")[0]!.split(" ")[1]!;
+    assert.notEqual(original,revised);
+    await send(28,"/cancel "+revised);
+    for (const [i,id] of [original,revised].entries()) {
+      await bot.handleUpdate({update_id:29+i,callback_query:{id:"spec"+i,from,message,chat_instance:"test",data:"plan:approve:"+id}});
+    }
+    assert.equal(runs,1);
+    assert.equal(drafts,2);
+    assert.equal(fs.existsSync(path.join(root,"pricing.mjs")),false);
+  });
   const cliRoot = fs.mkdtempSync(path.join(tmpdir(),"kyro-direct-"));
   t.after(() => fs.rmSync(cliRoot, {recursive:true,force:true}));
   await new TaskRun(goal,cliRoot,async () => true,{infer}).step(goal,goal);

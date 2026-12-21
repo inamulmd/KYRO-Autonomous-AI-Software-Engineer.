@@ -1,3 +1,4 @@
+import { review } from "./spec/specification.js";
 import path from "node:path";
 import { statSync } from "node:fs";
 import { memoryCommand } from "./memory/commands.js";
@@ -68,9 +69,56 @@ async function runCLI(store: TaskStore) {
   let mode;
   let workspace=process.cwd();
   for (;;) {
-    mode = await text({ message: "Choose new, repair, repo, memory, chat, agent, planner, /tasks, /resume ID, /cancel ID or /providers", placeholder: "planner" });
+    mode = await text({ message: "Choose new, repair, spec, repo, memory, chat, agent, planner, /tasks, /resume ID, /cancel ID or /providers", placeholder: "planner" });
     if (typeof mode !== "string") return;
     const [command, id] = mode.trim().split(/\s+/);
+    if (command==="spec" || command==="/spec" || command==="/replan") {
+      try {
+        const replan=command==="/replan";
+        const previous=replan && id ? store.inspect("cli",id) : undefined;
+        if (replan && (!previous?.data.specification || previous.status!=="failed")) {
+          console.log("Use /replan ID for a failed specification."); continue;
+        }
+        const dir=previous?.data.workspace ?? (id ? mode.trim().replace(/^\/?spec\s+/,"") :
+          await text({message:"Absolute project directory",initialValue:process.cwd()}));
+        if (typeof dir!=="string") continue;
+        if (!path.isAbsolute(dir) || path.resolve(dir)===path.parse(dir).root ||
+          redact(dir)!==dir || !statSync(dir).isDirectory()) throw new Error("Choose an existing project directory.");
+        const request=await text({message:replan ? "What should change after the failure?" : "Describe the feature and its constraints"});
+        if (typeof request!=="string" || !request.trim()) continue;
+        const routing=cliSession();
+        routing.bindWorkspace(dir);
+        const planner=new Planner(store);
+        let plan=await withCancellation(signal=>previous
+          ? planner.reviseSpecification(previous.data.id,request,routing,signal)
+          : planner.createSpecification(request,routing,signal));
+        for (;;) {
+          console.log(plan.id,dir,"\n"+plan.goal+"\n"+review(plan.specification!));
+          const choice=await select({message:"Review the specification and test command",options:[
+            {value:"approve",label:"Approve and begin with individual action reviews"},
+            {value:"revise",label:"Give feedback and regenerate"},
+            ...(!plan.specification!.artifacts ? [{value:"docs",label:"Include three Markdown documents and review again"}] : []),
+            {value:"cancel",label:"Cancel without executing"},
+          ]});
+          if (choice==="docs") { planner.includeArtifacts(plan.id); continue; }
+          if (choice==="revise") {
+            const feedback=await text({message:"What should change in the draft?"});
+            if (typeof feedback!=="string" || !feedback.trim()) break;
+            plan=await withCancellation(signal=>planner.reviseSpecification(plan.id,feedback,routing,signal));
+            continue;
+          }
+          if (choice==="approve") {
+            const result=await withCancellation(signal=>planner.runPlan(plan.id,approveCLI,dir,{signal}));
+            console.log(store.summary("cli",plan.id));
+            if (result.status==="failed") console.log("Review the failure and use /replan "+plan.id+" for a new draft.");
+          }
+          break;
+        }
+      } catch (error) {
+        console.error(error instanceof Error ? redact(error.message) : "Specification unavailable.");
+      }
+      continue;
+    }
     if ((command==="planner" || command==="agent") && id) {
       const dir=mode.trim().replace(/^(?:planner|agent)\s+/,"");
       try {

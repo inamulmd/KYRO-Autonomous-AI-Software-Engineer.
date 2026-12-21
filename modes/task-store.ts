@@ -1,3 +1,4 @@
+import { specificationSchema, stepsFor, trace } from "./spec/specification.js";
 import { ProjectMemory } from "./memory/store.js";
 import { DatabaseSync } from "node:sqlite";
 import { mkdirSync, statSync } from "node:fs";
@@ -30,6 +31,7 @@ const action = z.object({
 });
 const deadlines = z.array(z.tuple([z.string(),count]));
 const snapshot = z.object({
+  specification: specificationSchema.optional(),
   kind: z.enum(["plan","project","repair"]).default("plan"),
   version: z.literal(1), id: z.string(), goal: z.string(), workspace: z.string(),
   identity: z.string(), created: count, steps: z.array(step).min(1), actions: z.array(action),
@@ -50,6 +52,12 @@ function live(pid: number) {
 function decode(payload: unknown, id: string) {
   try {
     const saved = snapshot.parse(JSON.parse(String(payload)));
+    if (saved.specification) {
+      const expected=stepsFor(saved.specification);
+      if (saved.kind!=="plan" || expected.length!==saved.steps.length ||
+          expected.some((step,i)=>step.id!==saved.steps[i]?.id || step.description!==saved.steps[i]?.description ||
+            step.dependencies.join()!==saved.steps[i]?.dependencies.join())) throw new Error("Invalid specification steps");
+    }
     if (saved.id === id && new Set(saved.steps.map(s=>s.id)).size === saved.steps.length) return saved;
   } catch { /* Do not include the contents of a corrupt record in the error. */ }
   throw new Error("Invalid or unsupported task checkpoint");
@@ -106,8 +114,11 @@ export class TaskStore {
     const {data,status} = this.inspect(owner,id);
     return redact([
       id+" | "+status, data.goal, data.workspace,
+      ...(data.specification ? ["Specification revision "+data.specification.revision+
+        (data.specification.parent ? " | previous "+data.specification.parent : ""),
+        data.specification.product,data.specification.design,trace(data.specification,data.steps,data.actions)] : []),
       "Model requests "+data.requests+" | turns "+data.turns+" | tools "+data.tools,
-      ...data.steps.map(s=>s.status+" | "+s.description+(data.kind==="repair" ? " | "+(s.error ?? s.result ?? "") : "")),
+      ...data.steps.map(s=>s.status+" | "+s.description+(data.kind==="repair" || data.specification ? " | "+(s.error ?? s.result ?? "") : "")),
       ...data.actions.map(a=>[a.status,a.type,a.path,a.userApproved ? "approved" : "",a.evidence].filter(Boolean).join(" | ")),
     ].join("\n"));
   }
@@ -150,7 +161,7 @@ export class TaskStore {
     const prior = previous?.data.actions.filter(a=>["pending","approved","expired","cancelled"].includes(a.status))
       .map(a=>({...a, status:"expired" as const})) ?? [];
     const providers = previous?.data.providers ?? routing.gateway.config.allowedProviders
-      .filter(id=>routing.gateway.allowed(id,identity));
+      .filter(id=>routing.gateway.allowed(id,identity) && (routing.permittedProviders?.includes(id) ?? true));
     const save = () => {
       const status = task.signal.aborted ? "cancelled" : plan.status === "pending" ? "in_progress" : plan.status;
       const actions = task.tracker.getActions().map(a=>({
@@ -162,7 +173,7 @@ export class TaskStore {
       }));
       const payload = JSON.stringify(snapshot.parse({
         kind, version:1, id:plan.id, goal:plan.goal, workspace, identity, created:plan.createdAt.getTime(),
-        steps:plan.steps, actions:[...prior,...actions], deadline:task.deadline, ...task.counters(),
+        specification:plan.specification, steps:plan.steps, actions:[...prior,...actions], deadline:task.deadline, ...task.counters(),
         ...(kind!=="plan" && {tools:actions.filter(a=>["running","executed","failed"].includes(a.status)).length}),
         readOnly:!!task.options.readOnly, localLocked:routing.localLocked, providers,
         cooldowns:routing.cooldowns(),

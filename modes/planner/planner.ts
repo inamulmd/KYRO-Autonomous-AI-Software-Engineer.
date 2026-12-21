@@ -1,3 +1,5 @@
+import type { Revision } from "../spec/generate.js";
+import { specificationSchema, stepsFor, trace, type Specification } from "../spec/specification.js";
 import type { Recovery, TaskStore } from "../task-store.js";
 import { redact } from "../../ai/providers.js";
 import { RoutingSession, modelGateway } from "../../ai/model-gateway.js";
@@ -20,6 +22,7 @@ export class Planner {
     const recovery = this.store.recover(this.owner,id);
     const data = recovery.data;
     const plan: Plan = {
+      ...(data.specification && {specification:data.specification}),
       id, goal:data.goal, status:"pending", createdAt:new Date(data.created), updatedAt:new Date(),
       steps:data.steps.map(step=>({
         id:step.id, description:step.description, dependencies:step.dependencies,
@@ -51,6 +54,63 @@ export class Planner {
     return plan;
   }
 
+  private registerSpecification(goal:string, spec:Specification, routing:RoutingSession) {
+    const plan=this.manager.createPlan(goal,stepsFor(spec));
+    plan.specification=spec;
+    this.sessions.set(plan.id,routing);
+    return plan;
+  }
+
+  async createSpecification(goal:string,routing:RoutingSession,signal?:AbortSignal) {
+    const memory=this.store?.memory.context(this.owner,routing.workspace,goal) ?? "";
+    const {generateSpecification}=await import("../spec/generate.js");
+    const spec=await generateSpecification(goal,routing,memory,undefined,signal);
+    signal?.throwIfAborted();
+    return this.registerSpecification(goal.trim(),spec,routing);
+  }
+
+  async reviseSpecification(id:string,feedback:string,routing:RoutingSession,signal?:AbortSignal) {
+    const draft=this.manager.getPlan(id);
+    const previous=draft?.status==="pending" && !this.recoveries.has(id) ? draft : undefined;
+    let goal:string, revision:Revision;
+    if (previous?.specification) {
+      if (this.sessions.get(id)!==routing) throw new Error("Use the original specification session");
+      goal=previous.goal;
+      revision={id,feedback,specification:previous.specification,progress:"Draft only. No actions taken."};
+    } else {
+      const saved=this.store?.inspect(this.owner,id);
+      if (!saved?.data.specification || saved.status!=="failed" || saved.data.identity!==routing.workspace) {
+        throw new Error("Select a pending draft or a failed specification in this workspace.");
+      }
+      const data=saved.data;
+      goal=data.goal;
+      routing.localLocked ||= data.localLocked;
+      routing.permittedProviders=data.providers.filter(provider=>routing.permittedProviders?.includes(provider) ?? true);
+      const approvedTests=data.actions.filter(a=>a.stepId==="TESTS" && a.status==="executed" && a.userApproved &&
+        a.path===saved.data.specification!.testFile && a.contentHash).at(-1);
+      revision={id,feedback,specification:saved.data.specification,testHash:approvedTests?.contentHash,
+        progress:trace(saved.data.specification,data.steps,data.actions)+"\n"+
+          data.steps.filter(s=>s.error).map(s=>s.id+" "+s.error).join("\n").slice(0,1200)};
+    }
+    const memory=this.store?.memory.context(this.owner,routing.workspace,goal) ?? "";
+    const {generateSpecification}=await import("../spec/generate.js");
+    const spec=await generateSpecification(goal,routing,memory,revision,signal);
+    signal?.throwIfAborted();
+    if (previous) {
+      if (previous.status!=="pending") throw new Error("Draft already handled");
+      previous.status="cancelled";
+      this.sessions.delete(id);
+    }
+    return this.registerSpecification(goal,spec,routing);
+  }
+
+  includeArtifacts(id:string) {
+    const plan=this.manager.getPlan(id);
+    if (!plan?.specification || plan.status!=="pending" || this.recoveries.has(id)) throw new Error("Draft unavailable");
+    plan.specification=specificationSchema.parse({...plan.specification,artifacts:true});
+    plan.steps=stepsFor(plan.specification).map(step=>({...step,status:"pending"}));
+  }
+
   createPlanFromSteps(
     goal: string,
     steps: Omit<PlanStep, "status">[],
@@ -76,6 +136,7 @@ export class Planner {
     if (!plan) throw new Error("Plan not found");
     const { executePlannerStep, approveCLI } = await import("./agent-step-executor.js");
     const { TaskRun } = await import("../agent/agent.js");
+    const executeSpec=plan.specification ? (await import("../spec/execute.js")).executeSpecificationStep : undefined;
     const routing = this.sessions.get(planId) ?? options.routing ?? new RoutingSession(modelGateway());
     if (plan.status !== "pending") throw new Error("Plan is already handled");
     const recovery = this.recoveries.get(planId);
@@ -113,8 +174,10 @@ export class Planner {
       try {
         task.stepNumber = completed.length + 1;
         task.tracker.stepId = step.id;
-        const result = await executePlannerStep(step, plan.goal, completed,
-          task.approve, workspacePath, task, plan.steps.filter(s => s.status === "pending"));
+        const pending=plan.steps.filter(s=>s.status==="pending");
+        const result = plan.specification && executeSpec
+          ? await executeSpec(plan.specification,step,task,completed,pending)
+          : await executePlannerStep(step,plan.goal,completed,task.approve,workspacePath,task,pending);
         if (completed.length + 1 === plan.steps.length) task.verify(plan.goal);
         return result;
       } finally {

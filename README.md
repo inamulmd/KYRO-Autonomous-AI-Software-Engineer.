@@ -7,7 +7,7 @@ A local TypeScript AI coding assistant with CLI and Telegram interfaces. It supp
 ## Features
 
 - **Task recovery** saves Agent and Planner progress locally and lets you review interrupted tasks before resuming.
-- **CLI modes:** new project, repair, repository inspection, memory, chat, agent, and planner.
+- **CLI modes:** new project, repair, specification, repository inspection, memory, chat, agent, and planner.
 - **Planner:** generates a multi-step plan from a natural-language goal and tracks step dependencies and status.
 - **Agent tools:** inspect files and directories and stage file/folder changes.
 - **Approvals:** staged file changes and shell commands require approval before they are applied or run.
@@ -73,8 +73,9 @@ Choose **CLI**, **Telegram**, or **Exit** from the startup menu.
 
 ### CLI
 
-Choose **CLI**, then select `new`, `repair`, `repo`, `memory`, `chat`, `agent`, or `planner`.
+Choose **CLI**, then select `new`, `repair`, `spec`, `repo`, `memory`, `chat`, `agent`, or `planner`.
 
+- **spec** prepares a reviewable feature specification with requirements, target files and acceptance tests.
 - **memory** saves and reviews project notes for later Agent and Planner tasks.
 - **repo** maps a project, finds references and ranks code and tests for a change request.
 - **repair** checks a trusted TypeScript application and proposes a correction when a check fails.
@@ -96,6 +97,7 @@ Available commands:
 - `/id` — show your numeric Telegram user ID.
 - `/memory help` explains private project notes and workspace selection.
 - `/repo map` shows the repository structure in the owner's private chat. Add `workspace: ABSOLUTE_PATH` on the next line.
+- `/spec <goal>` drafts a feature specification in the owner's private chat. Add `workspace: ABSOLUTE_PATH` on a new line.
 - `/plan <goal>` — generate and run a plan after approval.
 
 Example:
@@ -107,6 +109,31 @@ Example:
 Use `/cancel <plan ID>` to stop a pending or running plan. Plan and action approvals expire after five minutes. Use a private chat. Telegram receives the action details, including file contents for review. Large proposals are attached as text documents. Use the local CLI for private work.
 
 The bot first displays the proposed plan. Approving the plan starts execution; individual staged actions are shown with **Approve actions** and **Reject actions** buttons. Keep the terminal running while using the bot. The Agent and shell commands run on the machine hosting the Node.js process, not inside Telegram.
+
+## Build a feature from a specification
+
+Use `agent` or `planner` for a small request. Use `spec` when you want to review exactly how requirements map to files and acceptance tests. The first version targets existing trusted Node.js workspaces that can run JavaScript tests directly with Node.
+
+1. Enter `spec` at the CLI mode prompt and select an existing project directory. You can also enter `spec E:\Projects\Checkout`.
+2. Describe the behavior. For example, ask for a checkout discount of 10 percent, integer totals in cents and rejection of negative prices.
+3. Inspect the product summary, technical design, requirement IDs, acceptance criteria, dependencies, files and test command. Give feedback to regenerate the draft, cancel it or approve it. The CLI can also include `requirements.md`, `design.md` and `tasks.md` as a separate creation step. Existing documents will block that step.
+4. Approve or reject each proposed batch. Check that each test makes meaningful assertions about the implementation. Review the final Node test command separately. **Tests run with your host permissions.** Only approve trusted code.
+5. Enter `/task ID` to inspect the saved requirement, implementation and verification evidence. Use `/resume ID` after an eligible interruption. Use Ctrl+C to stop a CLI run. If a check fails, enter `/replan ID` and give feedback. The new draft requires approval. Earlier accepted writes stay on disk.
+
+In the configured owner's private Telegram chat, send one message with two lines.
+
+```text
+/spec Add a 10 percent checkout discount and reject negative prices.
+workspace: E:\Projects\Checkout
+```
+
+Use `/revise ID FEEDBACK` to replace a pending draft or `/replan ID FEEDBACK` after a failure. A replacement has a new approval ID. Use `/cancel ID` to stop a draft or active run. Pending Telegram approvals expire after five minutes. Telegram receives proposals and review details.
+
+### Scope and verification
+
+Each draft supports up to eight requirements, ten implementation tasks with distinct targets, and one separate `.test.js`, `.test.mjs` or `.test.cjs` file. Implementation tasks can create and edit their listed files. The test step writes only the selected test file. KYRO then requests approval for `node --test --test-reporter=tap TEST_FILE`. Each criterion needs a passing top-level test named with the requirement ID and a space, such as `R1 applies the discount`. Skipped, cancelled, missing and pending tests block completion.
+
+Drafts are held in memory until execution starts. The task checkpoint retains the approved specification, dependencies, step states, file evidence and test result. Replanning after a failed check keeps the original acceptance criteria and test file hash. If those tests must change, start a new specification and review its expectations. Revisions are limited to six per chain. A passing report shows that the named tests ran successfully. It cannot determine whether the tests describe every intended behavior.
 
 ## Inspect a repository
 

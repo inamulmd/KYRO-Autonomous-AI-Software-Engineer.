@@ -1,3 +1,4 @@
+import type { Specification } from "../spec/specification.js";
 import type { RouteEvent } from "../../ai/model-gateway.js";
 import type { ActionLog } from "../agent/types.js";
 
@@ -30,6 +31,7 @@ export interface Plan {
   goal: string;
   status: PlanStatus;
   steps: PlanStep[];
+  specification?: Specification;
   routingHistory?: readonly RouteEvent[];
   actions?: readonly ActionLog[];
   createdAt: Date;
