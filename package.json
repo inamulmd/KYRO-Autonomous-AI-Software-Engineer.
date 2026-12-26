@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "main": "index.js",
   "scripts": {
-    "test": "node --import tsx --test --test-concurrency=3 modes/agent/test-shell-guard.ts modes/planner/test-execution.ts modes/test-telegram.ts modes/agent/test-runtime.ts ai/test-routing.ts ai/test-providers.ts modes/test-recovery.ts modes/project/test-project.ts modes/repair/test-repair.ts modes/repository/test-repository.ts modes/memory/test-memory.ts modes/spec/test-specification.ts modes/git/test-git.ts modes/browser/test-site.ts",
+    "test": "node --import tsx --test --test-concurrency=3 modes/agent/test-shell-guard.ts modes/planner/test-execution.ts modes/test-telegram.ts modes/agent/test-runtime.ts ai/test-routing.ts ai/test-providers.ts ai/test-task-routing.ts modes/test-recovery.ts modes/project/test-project.ts modes/repair/test-repair.ts modes/repository/test-repository.ts modes/memory/test-memory.ts modes/spec/test-specification.ts modes/git/test-git.ts modes/browser/test-site.ts",
     "test:browser": "node --import tsx --test modes/browser/test-browser.ts",
     "typecheck": "tsc --noEmit"
   },

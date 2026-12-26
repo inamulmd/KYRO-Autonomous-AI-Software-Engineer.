@@ -1,9 +1,10 @@
+import { adaptiveScore, complexity, estimate, limitMicros, reservation, usd, type Policy, type Spending, type DailySpend } from "./task-routing.js";
 import type { PauseRecord } from "./checkpoint.js";
 import { setTimeout as sleep } from "node:timers/promises";
 import { observeQuota, permitted, quotaReset, registry, supportsLocal, workspaceIdentity, type Quota } from "./providers.js";
 import { limited } from "./timeout.js";
 import { classify, ModelFailure, RoutingPaused, type Reason } from "./model-errors.js";
-import { configuredPool, discoverFreeModels, isFree, parsePool, type Model, type PoolInput } from "./model-pool.js";
+import { configuredPool, discoverFreeModels, isFree, priced, parsePool, type Model, type Profile, type PoolInput } from "./model-pool.js";
 
 export type Purpose = "chat" | "plan" | "code" | "debug" | "review" | "docs" | "vision" | "inspect";
 export interface RouteEvent {
@@ -28,6 +29,7 @@ export interface Request {
   signal: AbortSignal;
   timeoutMs?: number | undefined;
   minimumContext?: number;
+  preferredContext?: number;
   structured?: boolean;
   checkBeforeResume?: () => void;
   checkpoint?: (error: RoutingPaused) => PauseRecord;
@@ -35,6 +37,7 @@ export interface Request {
 
 export interface Attempt {
   purpose: Purpose;
+  requiresTools:boolean;
   headers: (headers: Headers) => void;
   authorize: () => boolean;
   model: Readonly<Model>;
@@ -75,6 +78,81 @@ export class RoutingSession {
   constructor(readonly gateway: ModelGateway, readonly hooks: RoutingHooks = {}) {
     this.requestLimit = gateway.config.maxRequests;
     this.tokenLimit = gateway.config.maxReportedTokens;
+  }
+
+  private selection?:{profile:Profile;policy:Policy};
+  private billing?:{ledger:DailySpend;epoch:number};
+  costMicros=0;
+  missingUsage=0;
+  get profile() {return this.selection?.profile;}
+  get policy() {return this.selection?.policy;}
+
+  async useProfile(name:string,approval?:Spending,previous?:Policy) {
+    if (this.selection || this.requests) throw new Error("Select a profile before starting a task");
+    const {profiles,models,maxDailyCostUsd}=this.gateway.config;
+    if (!Object.hasOwn(profiles,name)) throw new Error("Unknown task profile");
+    const profile=structuredClone(profiles[name]!);
+    const paid=profile.maxCostUsd>0;
+    const targets=profile.models.map(id=>models.find(m=>m.id===id)!);
+    const policy={name,paid,models:targets.map(({id,provider})=>({id,provider}))};
+    if (previous && (previous.name!==name || previous.paid || paid || policy.models.some(m=>
+        !previous.models.some(old=>old.id===m.id && old.provider===m.provider)))) {
+      throw new Error("Task profile changed or needs a new paid authorization. Start a new task.");
+    }
+    if (paid) {
+      const epoch=this.gateway.billingEpoch;
+      if (!approval || !this.gateway.allowed("openrouter",this.workspace) || this.localLocked ||
+          !this.gateway.config.providerOptions.openrouter?.workspaces?.includes(this.workspace)) {
+        throw new Error("Paid profiles require an authorized CLI workspace and explicit confirmation");
+      }
+      const description=[
+        "Paid OpenRouter task in "+this.workspace+" using "+name+".",
+        ...targets.map(m=>m.id+" | USD per input/output token "+m.inputCost+"/"+m.outputCost+
+          " | maximum estimated reservation per request "+usd(reservation(m))),
+        "Task estimate limit "+usd(limitMicros(profile.maxCostUsd))+" | UTC daily estimate limit "+usd(limitMicros(maxDailyCostUsd)),
+        "Automatic retries may use any listed model. Rates are user supplied. Provider charges may differ.",
+      ].join("\n");
+      if (await approval.confirm(description)!==true || epoch!==this.gateway.billingEpoch || this.selection || this.requests)
+        throw new Error("Paid task declined");
+      this.billing={ledger:approval.ledger,epoch};
+    }
+    this.selection={profile,policy};
+    this.requestLimit=Math.min(this.requestLimit,profile.maxRequests ?? Infinity);
+    this.tokenLimit=Math.min(this.tokenLimit,profile.maxReportedTokens ?? Infinity);
+  }
+
+  permits(m:Model) {
+    if (this.permittedProviders && !this.permittedProviders.includes(m.provider)) return false;
+    if (this.localLocked && m.provider!=="ollama") return false;
+    if (this.policy && !this.policy.models.some(t=>t.id===m.id && t.provider===m.provider)) return false;
+    if (!this.billing) return isFree(m);
+    return this.billing.epoch===this.gateway.billingEpoch && priced(m) &&
+      !!this.gateway.config.providerOptions.openrouter?.workspaces?.includes(this.workspace);
+  }
+
+  affordable(m:Model) {
+    return !this.billing || this.costMicros+reservation(m)<=limitMicros(this.profile!.maxCostUsd);
+  }
+
+  dailyRemaining() {
+    if (!this.billing) return Infinity;
+    const day=new Date(this.gateway.now()).toISOString().slice(0,10);
+    return limitMicros(this.gateway.config.maxDailyCostUsd)-this.billing.ledger.total(day);
+  }
+
+  reserve(m:Model) {
+    if (!this.billing) return;
+    if (!this.affordable(m)) throw new Error("Task model cost budget exhausted");
+    const {ledger}=this.billing;
+    const amount=reservation(m);
+    const day=new Date(this.gateway.now()).toISOString().slice(0,10);
+    ledger.reserve(day,amount,limitMicros(this.gateway.config.maxDailyCostUsd));
+    this.costMicros+=amount;
+    return (input:number,output:number)=>{
+      const delta=estimate(m,input,output)-amount;
+      ledger.adjust(day,delta);
+      this.costMicros+=delta;
+    };
   }
 
   cooldowns() {
@@ -178,6 +256,7 @@ export class ModelGateway {
   private readonly queue: {provider:string; grant:()=>void}[] = [];
   private readonly busy = new Map<string,number>();
   private running = 0;
+  billingEpoch=0;
   manual = "";
   readonly initiallyEnabled: Set<string>;
   readonly initialStrategy;
@@ -256,8 +335,8 @@ export class ModelGateway {
     return !this.disabled.has(id) && permitted(this.config,id,workspace,this.localOnly);
   }
 
-  eligible(m: Model, workspace = workspaceIdentity(process.cwd())) {
-    return m.enabled && isFree(m) && this.allowed(m.provider, workspace) &&
+  eligible(m: Model, workspace = workspaceIdentity(process.cwd()), session?:RoutingSession) {
+    return m.enabled && (session ? session.permits(m) : isFree(m)) && this.allowed(m.provider, workspace) &&
       (!this.manual || m.id === this.manual);
   }
 
@@ -266,19 +345,23 @@ export class ModelGateway {
       quotaReset(this.quotas.get(m.provider) ?? {}, this.now()));
   }
 
-  private score(m: Model, purpose: Purpose) {
+  private score(m: Model, req:Request, session:RoutingSession) {
+    const {purpose}=req;
+    const profile=session.profile;
     const h = this.health.get(m.id)!;
     const reliability = (h.successes + h.verified + 2) / (h.successes + h.failures + h.tasks + 3);
     const latency = h.latencyMs || 1000;
     const suitability = Number(m.tasks.includes(purpose)) + Number(m.reasoning &&
       ["plan","debug","review"].includes(purpose)) * 0.25;
-    switch (this.config.strategy) {
+    switch (profile?.strategy ?? this.config.strategy) {
+      case "adaptive": return adaptiveScore(m,req,profile,reliability,latency,
+        profile?.maxCostUsd ? reservation(m)/limitMicros(profile.maxCostUsd) : 0);
       case "speed": return latency;
       case "reliable": return -reliability;
       case "quality": return -m.quality;
       case "task": return -suitability;
       case "balanced": return latency / 10_000 - reliability - m.quality - suitability;
-      case "cost": return m.inputCost! + m.outputCost!;
+      case "cost": return reservation(m);
       default: return m.priority;
     }
   }
@@ -306,29 +389,40 @@ export class ModelGateway {
 
   async route<T>(session: RoutingSession, req: Request, run: (attempt: Attempt) => Promise<T>): Promise<T> {
     const tried = new Set<string>();
-    let reason = session.lastFailure || "no compatible free model";
-    for (;;) {
-      req.signal.throwIfAborted();
+    let reason = session.lastFailure || (session.policy?.paid ? "no eligible authorized model" : "no compatible free model");
+    const requiresTools=!(req.purpose==="plan" || req.structured);
+    const checkBudget=()=>{
       if (session.requests >= Math.min(session.requestLimit, this.config.maxRequests)) throw new Error("Model request budget exhausted");
       if (session.reportedTokens >= Math.min(session.tokenLimit, this.config.maxReportedTokens)) throw new Error("Reported token budget exhausted");
+    };
+    for (;;) {
+      req.signal.throwIfAborted();
+      checkBudget();
       const workspace = session.workspace;
       const last = this.config.models.find(m => m.id === session.active)?.provider;
-      const candidates = this.config.models.filter(m => this.eligible(m,workspace) &&
-        (!session.permittedProviders || session.permittedProviders.includes(m.provider)) &&
-        (!session.localLocked || m.provider === "ollama") && supportsLocal(m, req.purpose) &&
+      const compatible = this.config.models.filter(m => this.eligible(m,workspace,session) &&
+        supportsLocal(m, req.purpose) &&
         (this.config.autoProviderSwitch || !last || last === m.provider) &&
         (this.config.autoModelSwitch || last !== m.provider || session.active === m.id) &&
-        ((req.purpose === "plan" || req.structured) ? m.structured : m.tools) &&
+        (requiresTools ? m.tools : m.structured) &&
         (req.purpose !== "vision" || m.vision) &&
         m.context - m.maxOutput >= (req.minimumContext ?? 0));
       const now = this.now();
+      const affordable=compatible.filter(m=>session.affordable(m));
+      const remaining=session.dailyRemaining();
+      const candidates=affordable.filter(m=>reservation(m)<=remaining);
+      if (compatible.length && !candidates.length) {
+        const scope=affordable.length ? "Daily" : "Task";
+        throw new Error(scope+" model cost budget exhausted"+(tried.size ? " after "+reason : ""));
+      }
       const ready = candidates.filter(m => !tried.has(m.id) && this.resetAt(m) <= now);
-      const preferred = session.preferredFor === req.purpose ? session.preferred : "";
+      const strategy=session.profile?.strategy ?? this.config.strategy;
+      const preferred = strategy!=="adaptive" && strategy!=="cost" && session.preferredFor === req.purpose ? session.preferred : "";
       // A model fault stays within this provider first. Shared limits remove the whole group.
       const rank = (m: Model) => this.privacyFirst && m.provider === "ollama" ? -2 :
         (tried.size > 0 || session.preferred) && m.provider === last ? -1 : this.prioritiesByProvider.get(m.provider)!;
       ready.sort((a,b) => rank(a) - rank(b) || Number(b.id === preferred) - Number(a.id === preferred) ||
-        this.score(a, req.purpose) - this.score(b, req.purpose) || a.priority - b.priority);
+        this.score(a, req,session) - this.score(b, req,session) || a.priority - b.priority);
       const model = ready[0];
       if (!model || tried.size >= this.config.maxAttempts) {
         const next = Math.min(...candidates.map(m => this.resetAt(m)));
@@ -339,22 +433,34 @@ export class ModelGateway {
       await this.acquire(model.provider,req.signal);
       try {
         req.signal.throwIfAborted();
-        if (!this.eligible(model,session.workspace) || (session.localLocked && model.provider !== "ollama") || this.resetAt(model) > this.now()) continue;
+        checkBudget();
+        if (!this.eligible(model,session.workspace,session) || this.resetAt(model)>this.now() ||
+            !session.affordable(model)) continue;
+        const settle=session.reserve(model);
         tried.add(model.id);
         if (model.id !== session.active) {
           session.record(session.active ?
             {event:"switch", from:session.active, ...(last && {previousProvider:last}), model:model.id, reason:session.lastFailure || "capability or policy"} :
-            {event:"selected",model:model.id});
+            {event:"selected",model:model.id,reason:strategy+" | "+complexity(req,session.profile)+" | "+(requiresTools?"tools":"structured")});
           session.active = model.id;
         }
+        const started=this.now();
         const h = this.health.get(model.id)!;
         const planning = req.purpose === "plan";
         if (planning) h.plans++;
         else h.toolTurns++;
         session.requests++;
         session.onChange?.();
+        let closed=false, reported=false;
         const usage: Attempt["usage"] = counts => {
-          if (counts.inputTokens == null && counts.outputTokens == null) return;
+          if (closed || reported || req.signal.aborted) return;
+          const valid=(v:number|undefined):v is number=>v!==undefined && Number.isSafeInteger(v) && v>=0;
+          if ((!valid(counts.inputTokens) && counts.inputTokens!=null) ||
+              (!valid(counts.outputTokens) && counts.outputTokens!=null) ||
+              (counts.inputTokens==null && counts.outputTokens==null)) return;
+          reported=true;
+          if (valid(counts.inputTokens) && counts.inputTokens>0 && valid(counts.outputTokens)) settle?.(counts.inputTokens,counts.outputTokens);
+          else session.missingUsage++;
           session.reportedTokens += (counts.inputTokens ?? 0) + (counts.outputTokens ?? 0);
           session.onChange?.();
           h.usageReports++;
@@ -363,8 +469,8 @@ export class ModelGateway {
         };
         try {
           const result = await limited(req.signal, Math.min(model.timeoutMs, req.timeoutMs ?? Infinity),
-            "Provider", signal => run({ model, signal, usage, purpose:req.purpose,
-              authorize: () => this.eligible(model,session.workspace) && (!session.localLocked || model.provider === "ollama"),
+            "Provider", signal => run({ model, signal, requiresTools, usage:counts=>{if (!signal.aborted) usage(counts);}, purpose:req.purpose,
+              authorize: () => !closed && !signal.aborted && this.eligible(model,session.workspace,session),
               headers: headers => observeQuota(this.quotas.get(model.provider)!,headers,this.now()) }));
           req.signal.throwIfAborted();
           session.preferredFor = req.purpose;
@@ -395,14 +501,16 @@ export class ModelGateway {
             this.providers.set(model.provider,Math.max(this.providers.get(model.provider) ?? 0,h.cooldownUntil));
           }
           session.onChange?.();
-          if (this.discoverOnFailure && !this.discovered && !this.manual && model.provider === "openrouter" &&
+          if (!session.policy && this.discoverOnFailure && !this.discovered && !this.manual && model.provider === "openrouter" &&
               this.config.models.length === 1 && (this.providers.get(model.provider) ?? 0) <= this.now() &&
               ["rate-limit","overload","timeout","unsupported","unavailable","context"].includes(reason)) {
             this.discovered = true;
             try { await this.discover(req.signal,session.workspace); } catch { /* pause if metadata is unavailable */ }
           }
         } finally {
-          const elapsed = this.now() - now;
+          closed=true;
+          if (!reported) session.missingUsage++;
+          const elapsed = this.now() - started;
           h.latencyMs += (elapsed - h.latencyMs) / Math.max(1, h.successes + h.failures);
         }
       } finally {

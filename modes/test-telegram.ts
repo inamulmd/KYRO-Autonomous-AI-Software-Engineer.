@@ -10,7 +10,10 @@ import { TaskRun, type Approval, type RunOptions, type Infer } from "./agent/age
 import { Planner } from "./planner/planner.js";
 
 test("overlapping plan callbacks start once and acknowledge each press once", {timeout: 15_000}, async t => {
-  delete process.env.KYRO_MODEL_POOL;
+  process.env.KYRO_MODEL_POOL=JSON.stringify({
+    models:[{id:"openrouter/free",billing:"free",inputCost:0,outputCost:0,tools:true,structured:true}],
+    profiles:{small:{models:["openrouter/free"],maxRequests:5}},
+  });
   process.env.DOTENV_CONFIG_PATH = process.platform === "win32" ? "NUL" : "/dev/null";
   process.env.OPENROUTER_API_KEY = "test-credential-only";
   process.env.TELEGRAM_ALLOWED_USER_ID = "42";
@@ -85,7 +88,14 @@ test("overlapping plan callbacks start once and acknowledge each press once", {t
     entities:[{type:"bot_command" as const, offset:0, length:5}]};
   await bot.handleUpdate({update_id:0, message:{...message,text:"/plan test-credential-only"}});
   assert.equal(planId,"","Reject a Telegram goal containing the configured credential");
-  await bot.handleUpdate({update_id:1, message});
+  const profiled={...message,text:message.text+"\nprofile: small"};
+  await bot.handleUpdate({update_id:40,message:{...profiled,chat:{id:-1,type:"group",title:"Group"}}});
+  assert.match(replies.at(-1) ?? "",/private chat/);
+  await bot.handleUpdate({update_id:41,message:{...message,text:message.text+"\nprofile: absent"}});
+  assert.match(replies.at(-1) ?? "",/configured free profile/);
+  assert.equal(planId,"");
+  await bot.handleUpdate({update_id:1, message:profiled});
+  assert.match(replies.at(-1) ?? "",/Profile small/);
   const press = (id: number) => bot.handleUpdate({ update_id:id,
     callback_query:{id:String(id), from, message, chat_instance:"test", data:"plan:approve:" + planId} });
   await Promise.all([press(2), press(3)]);
@@ -102,6 +112,8 @@ test("overlapping plan callbacks start once and acknowledge each press once", {t
   await finished;
   assert.equal(acknowledgements,6);
   assert.equal(store.inspect("telegram:42:23",planId).status,"completed");
+  assert.equal(store.inspect("telegram:42:23",planId).data.policy?.name,"small");
+  assert.equal(store.inspect("telegram:42:23",planId).data.requestLimit,5);
   assert.equal(store.list("telegram:42:99").length,0);
   await t.test("project approval belongs to the requesting owner and chat, and rejection writes nothing",async()=>{
     const destination = path.join(root,"new app");

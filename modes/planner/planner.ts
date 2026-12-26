@@ -84,6 +84,7 @@ export class Planner {
       }
       const data=saved.data;
       goal=data.goal;
+      if (data.policy) await routing.useProfile(data.policy.name,undefined,data.policy);
       routing.localLocked ||= data.localLocked;
       routing.permittedProviders=data.providers.filter(provider=>routing.permittedProviders?.includes(provider) ?? true);
       const approvedTests=data.actions.filter(a=>a.stepId==="TESTS" && a.status==="executed" && a.userApproved &&
@@ -152,6 +153,7 @@ export class Planner {
         maxTools:Math.min(options.maxTools ?? Infinity,saved.maxTools),
         readOnly:saved.readOnly || !!options.readOnly,
       }) }, planId);
+    if (saved?.policy) await routing.useProfile(saved.policy.name,undefined,saved.policy);
     if (saved) task.restore(saved);
     task.signal.throwIfAborted();
     const save = this.store?.journal(this.owner,plan,task,recovery);

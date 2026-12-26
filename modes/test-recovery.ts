@@ -141,7 +141,7 @@ test("provider pause survives restart with original quota reset and bounded atte
   assert.equal(saved.history.at(-1)?.event,"paused");
   const reset=saved.cooldowns.providers[0]![1];
   assert.ok(reset>Date.now());
-  const gateway=new ModelGateway({models:[
+  const gateway=new ModelGateway({profiles:{limited:{models:["openrouter/free"],maxRequests:9}},models:[
     {id:"openrouter/free",billing:"free",inputCost:0,outputCost:0,tools:true},
   ]});
   const routing=new RoutingSession(gateway);
@@ -160,6 +160,8 @@ test("provider pause survives restart with original quota reset and bounded atte
   assert.ok(paused);
   assert.equal(result.status,"cancelled");
   assert.equal(network,0);
+  assert.equal(routing.policy?.name,"limited");
+  assert.equal(routing.requestLimit,4);
   assert.equal(routing.requests,1);
   assert.equal(store.inspect("cli",id).status,"cancelled");
   assert.throws(()=>store.recover("cli",id),/cancelled/);

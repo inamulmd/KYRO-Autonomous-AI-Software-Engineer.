@@ -5,6 +5,20 @@
     "groq",
     "ollama"
   ],
+  "maxDailyCostUsd": 0,
+  "profiles": {
+    "review": {
+      "models": ["openrouter/free"],
+      "strategy": "adaptive",
+      "complexity": "complex",
+      "maxRequests": 12,
+      "maxReportedTokens": 60000
+    },
+    "local": {
+      "models": ["replace-with-installed-local-model"],
+      "maxRequests": 8
+    }
+  },
   "autoProviderSwitch": true,
   "autoModelSwitch": true,
   "autoResume": false,

@@ -10,6 +10,7 @@ import { parseProject, stack } from "./project/template.js";
 import { TaskStore } from "./task-store.js";
 import { redact } from "../ai/providers.js";
 import { writePauseRecord } from "../ai/checkpoint.js";
+import { usd } from "../ai/task-routing.js";
 import { modelGateway, RoutingSession } from "../ai/model-gateway.js";
 import { formatEvent, modelCommand, isRoutingCommand } from "../ai/model-commands.js";
 import { confirm, intro, isCancel, outro, select, text } from "@clack/prompts";
@@ -49,6 +50,23 @@ function cliSession() {
   });
 }
 
+async function taskSession(store:TaskStore,workspace:string,profile:string) {
+  const routing=cliSession();
+  routing.bindWorkspace(workspace);
+  if (profile) {
+    const ledger=store.spending;
+    await routing.useProfile(profile,{
+      confirm:async description=>{
+        console.log(description);
+        return await confirm({message:"Authorize paid inference for this task?",initialValue:false})===true;
+      },
+      ledger,
+    });
+    console.log("Task profile",profile,routing.policy!.models.map(m=>m.provider+"/"+m.id).join(", "));
+  }
+  return routing;
+}
+
 export async function startCLI() {
   const store = new TaskStore();
   try {
@@ -68,10 +86,23 @@ async function runCLI(store: TaskStore) {
 
   const repository = new RepositorySession();
   let mode;
+  let profile="";
   let workspace=process.cwd();
   for (;;) {
-    mode = await text({ message: "Choose new, repair, browser, spec, repo, git, memory, chat, agent, planner, /changes ID, /rollback ID, /tasks, /resume ID, /cancel ID or /providers", placeholder: "planner" });
+    mode = await text({ message: "Choose new, repair, browser, spec, repo, git, memory, chat, agent, planner, /model profiles, /changes ID, /rollback ID, /tasks, /resume ID, /cancel ID or /providers", placeholder: "planner" });
     if (typeof mode !== "string") return;
+    profile="";
+    if (/^(agent|planner)\s+--/.test(mode.trim())) {
+      const match=/^(agent|planner)\s+--profile\s+([a-z][a-z0-9_-]{0,39})(?:\s+(.+))?$/.exec(mode.trim());
+      if (!match) {console.log("Use agent or planner --profile NAME [ABSOLUTE_PATH]");continue;}
+      profile=match[2]!;
+      mode=match[1]!+(match[3] ? " "+match[3] : "");
+    }
+    if (mode.trim()==="/budget") {
+      const day=new Date().toISOString().slice(0,10);
+      console.log(await modelCommand(mode.trim()),"UTC day",day,"including reservations",usd(store.spending.total(day)));
+      continue;
+    }
     const [command, id] = mode.trim().split(/\s+/);
     if (command==="browser" || command==="/browser") {
       try {
@@ -279,8 +310,7 @@ async function runCLI(store: TaskStore) {
     const planner = new Planner(store);
 
     try {
-      const routing=cliSession();
-      routing.bindWorkspace(workspace);
+      const routing=await taskSession(store,workspace,profile);
       const plan = await planner.createPlan(goal.trim(), routing);
 
       console.log("\nGenerated plan:");
@@ -307,6 +337,7 @@ async function runCLI(store: TaskStore) {
         planner.runPlan(plan.id, approveCLI, workspace, { signal }));
 
       console.log("\nPlanner execution results:");
+      if (profile) console.log(store.summary("cli",plan.id));
 
       for (const step of completedPlan.steps) {
         console.log(`${step.id}: ${step.status}`);
@@ -339,8 +370,10 @@ async function runCLI(store: TaskStore) {
       const planner = new Planner(store);
       const plan = planner.createPlanFromSteps(prompt,[{id:"agent",description:prompt,dependencies:[]}]);
       console.log("Task",plan.id);
+      const routing=await taskSession(store,workspace,profile);
       const result = await withCancellation(signal => planner.runPlan(
-        plan.id,approveCLI,workspace,{signal,routing:cliSession()}));
+        plan.id,approveCLI,workspace,{signal,routing}));
+      if (profile) console.log(store.summary("cli",plan.id));
       const step = result.steps[0]!;
       if (result.status !== "completed") throw new Error(step.error ?? result.status);
       console.log(step.result);

@@ -1,6 +1,6 @@
 # KYRO engineering progress
 
-The latest milestone is [Phase 9](#phase-9--browser-automation-and-visual-verification). Phases 1B and 1C were pushed together as [1ba7296](https://github.com/inamulmd/KYRO-Autonomous-AI-Software-Engineer./commit/1ba72961e7d9b8c904ed9861c11d9af27acb1974). The GitHub main branch hash matched the local commit.
+The latest milestone is [Phase 10](#phase-10--intelligent-model-gateway). Phases 1B and 1C were pushed together as [1ba7296](https://github.com/inamulmd/KYRO-Autonomous-AI-Software-Engineer./commit/1ba72961e7d9b8c904ed9861c11d9af27acb1974). The GitHub main branch hash matched the local commit.
 
 ## Milestone and objective
 
@@ -568,6 +568,60 @@ A separate `node --import tsx --input-type=module` smoke run called `createBrows
 
 Use trusted static sites with synthetic data. These controls do not isolate hostile code. Screenshots may retain visible information outside masked elements. Diagnostics and review contents can reach Telegram. Evidence and demo copies require manual cleanup. The server has no application backend and runs no framework scripts. Checks cover declared steps and horizontal overflow at two widths. They can miss visual defects such as overlapping text and delayed page changes. Inspect the workspace after an interrupted retest because an approved patch may already be on disk.
 
-Estimated manual engineering and review effort is four to six developer days. Phase 9 meets the local demo acceptance criteria. The commit message is `feat: verify local browser flows and retest approved responsive CSS fixes`.
+Estimated manual engineering and review effort is four to six developer days. Phase 9 meets the local demo acceptance criteria. Phase 9 was pushed to [KYRO main at f2671e1](https://github.com/inamulmd/KYRO-Autonomous-AI-Software-Engineer./commit/f2671e1599affda018cfa7c32d50c9edb08abada). The GitHub branch and local commit matched.
 
 Phase 10 covers the intelligent model gateway. Start by mapping the existing Phase 1B and 1C routing tests to the gateway criteria. Replay one prepared tool workflow against two compatible provider fixtures and verify that a rate limit respects the workspace's provider permissions.
+
+## Phase 10 - Intelligent model gateway
+
+Local implementation on Windows, 26 December 2026. The objective was to run a prepared workflow across compatible providers, control failover and give each task a bounded choice of models.
+
+### Problem and product value
+
+Phases 1B and 1C already covered four provider adapters, user-supplied credentials, structured generation, tool streaming, quota cooldowns and workspace rules. A global model pin affected unrelated tasks. A waiting request could also pass the budget check before an earlier request consumed the remaining allowance. Developers can now choose a profile for one task and inspect its own limits, execution history and spending estimates.
+
+### Architecture and implementation
+
+1. Validate named profiles against the existing model pool. Each specifies exact model IDs, a strategy, a complexity preference and optional lower request and token thresholds. Keep the default pool free. A task profile narrows the pool and cannot override workspace authorization, local-only restrictions, disabled providers or model capabilities.
+2. Filter by permissions, tool or structured response needs, vision support, context, estimated cost and cooldown. Use the provider order first. Adaptive ranking within that order accounts for task complexity, fit of the conversation, observed reliability and latency, declared suitability, quality and reasoning support, and estimated cost. A simple local structured repair only needs completion support from the Ollama metadata check.
+3. Check request and reported-token ceilings again after a queue wait. Reserve estimated cost before invoking a paid adapter. Use a single SQLite debit with a UTC date and integer millionths of a dollar so competing CLI processes sharing the database cannot spend the same balance. Use configured per-token rates and the most expensive input/output split within declared limits. Reconcile one complete report per attempt. Preserve the reservation if usage is absent or incomplete. Late callbacks cannot authorize a request or change the accounting.
+4. Require a positive daily and task estimate limit, explicit workspace authorization, a separate named OpenRouter profile and confirmation in the CLI for paid inference. A free task never falls back to a paid model. Profile selection in Telegram is limited to private owner requests using free models. Recovery checks the original provider and model pairs and tighter limits. A saved task cannot reinstate paid authorization.
+
+The implementation reuses the installed AI SDK adapters, Zod and Node SQLite. The OpenAI-compatible chat transport still restricts each provider to its registered endpoint and isolated key. No new dependency or external service is required for the test suite.
+
+### Files changed
+
+| Paths | Responsibility |
+|---|---|
+| `ai/model-pool.ts`, `docs/model-pool.example.json` | Profile schema, pricing validation and free examples |
+| `ai/task-routing.ts` | Complexity classification, adaptive scoring, cost estimation and shared daily ledger |
+| `ai/model-gateway.ts`, `ai/client.ts` | Task selection, permissions, capability checks, dispatch, retry budgets and usage settlement |
+| `ai/model-commands.ts`, `ai/checkpoint.ts` | Profile discovery, budget reporting, route explanations and pause metadata |
+| `modes/cli.ts`, `modes/telegram.ts` | Per-task selection and approval boundaries |
+| `modes/agent/agent.ts`, `modes/planner/planner.ts`, `modes/task-store.ts` | Context estimates, task summaries, persistent counters and recovery restrictions |
+| `ai/test-task-routing.ts`, `ai/test-providers.ts`, `package.json` | Regression suite, SDK workflow replay and quota, policy and cost fixtures |
+| `modes/crash-fixture.ts`, `modes/test-recovery.ts`, `modes/test-telegram.ts` | Process restart, private profile selection and approval tests |
+| `README.md`, `docs/REPOSITORY.md`, `docs/PROGRESS.md` | Usage, implementation guide and milestone evidence |
+
+### Verification and acceptance
+
+Final checks passed on Windows. `npm.cmd run typecheck` completed without errors, `npm.cmd test` passed 141 regression tests and `npm.cmd run test:browser` passed three real Chromium tests. Both suites reported zero failures, skips or cancellations. The sample profile test verified the default zero spending limit and both example routes. A separate daily budget test selected a smaller authorized model when the preferred one would exceed the remaining balance, then blocked another attempt.
+
+The first Windows replay completed its assertions but cleanup tried to remove an open SQLite database. A separate fixture directory now closes the database before removal. A mock structured response also omitted the required plan title. The fixture now matches the existing schema. All provider credentials and HTTP responses in the gateway tests were fixtures. No paid network calls were made.
+
+| Criterion | Status | Evidence |
+|---|---|---|
+| Same prepared workflow through multiple compatible providers | PASS | Real SDK serialization with mocked HTTP completed a file write, shell check and verification independently through OpenRouter and Gemini. Each run produced the same file bytes and one shell marker with one approval. |
+| Controlled provider failure | PASS | A simulated OpenRouter account 429 sent the next attempt to authorized Gemini. The workflow completed once. Removing Gemini from availability caused a pause even though Groq was available outside the profile. |
+| Complexity, capability and context routing | PASS | Fixtures covered short chat, debugging, large histories, tool and structured output selection, observed latency and degraded reliability. |
+| Cost and token accounting | PASS | A simulated plan reported 100 input and 10 output tokens, settling to 130 millionths of a dollar. Tests covered competing database connections, cancellation, unknown reports, repeated reports, daily rollover and queued ceilings. |
+| Workspace permissions, recovery and Telegram | PASS | A restarted task retained a four-request ceiling under a new nine-request configuration. Group requests and unknown profiles were denied. Restoring a wider model set or a paid authorization was blocked. |
+| Live provider billing, live Telegram and other platforms | NOT TESTED | Offline SDK fixtures, temporary SQLite databases and Windows only. |
+
+### Risks, effort and next step
+
+Budget estimates rely on configured rates, model limits and provider reports. A provider can bill differently. Keep provider-side controls in place. A final response can exceed a reported-token threshold. Missing usage can consume an entire reservation. The daily ledger applies to processes using the same local database. Adaptive scores are heuristics and do not establish a production quality ranking. Only registered adapters are supported.
+
+Estimated manual implementation and review effort is four to six developer days. Phase 10 is local. Suggested commit is `feat: route KYRO tasks through scoped model profiles with spending limits`.
+
+Phase 11 covers background and parallel execution. Start with an atomic SQLite queue claim and workspace lock, then test independent directories and conflicting parent and child workspaces.

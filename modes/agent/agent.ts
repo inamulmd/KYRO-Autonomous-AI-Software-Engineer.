@@ -141,10 +141,12 @@ export class TaskRun {
     const session = this.routing;
     session.requests = saved.requests;
     session.reportedTokens = saved.tokens;
+    session.missingUsage = saved.missingUsage;
+    session.costMicros = saved.costMicros;
     session.requestLimit = Math.min(session.requestLimit,saved.requestLimit);
     session.tokenLimit = Math.min(session.tokenLimit,saved.tokenLimit);
     session.localLocked ||= saved.localLocked;
-    session.permittedProviders = saved.providers;
+    session.permittedProviders = saved.providers.filter(id=>session.permittedProviders?.includes(id) ?? true);
     session.restoreCooldowns(saved.cooldowns);
     session.active = saved.active;
     session.history.push(...saved.history.map(e=>({...e}) as typeof session.history[number]));
@@ -270,9 +272,11 @@ export class TaskRun {
               signal, purpose: options.purpose ?? purposeFor(requirement),
               timeoutMs: options.providerMs,
               minimumContext: 4096 + Buffer.byteLength(prompt),
+              preferredContext:4096 + Buffer.byteLength(JSON.stringify(messages)),
               checkpoint: error => ({
                 taskId: this.id, workspace: this.routing.workspace,
                 step: this.stepNumber, steps: this.totalSteps,
+                profile:this.routing.policy?.name, costMicros:this.routing.costMicros,
                 requests: this.routing.requests, reportedTokens: this.routing.reportedTokens,
                 turns: this.turns, tools: this.toolCount, history: [...this.routing.history],
                 reason: error.reason, retryAt: error.retryAt,

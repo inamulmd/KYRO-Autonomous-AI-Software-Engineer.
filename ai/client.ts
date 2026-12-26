@@ -3,11 +3,11 @@ import { createOpenRouter } from "@openrouter/ai-sdk-provider";
 import { createOpenAI } from "@ai-sdk/openai";
 import type { LanguageModel } from "ai";
 import type { Attempt } from "./model-gateway.js";
-import { isFree } from "./model-pool.js";
+import { isFree, priced } from "./model-pool.js";
 import { ModelFailure } from "./model-errors.js";
 import { credential, redact, registry } from "./providers.js";
 
-async function checkLocal({model, signal, purpose}: Attempt) {
+async function checkLocal({model, signal, purpose, requiresTools}: Attempt) {
   const response = await fetch("http://127.0.0.1:11434/api/show", {
     method: "POST", signal, redirect: "error",
     headers: {"Content-Type":"application/json"}, body: JSON.stringify({model:model.id}),
@@ -18,7 +18,7 @@ async function checkLocal({model, signal, purpose}: Attempt) {
   };
   if (info.remote_model || info.remote_host || !Array.isArray(info.capabilities) ||
       !info.capabilities.includes("completion") ||
-      (purpose !== "plan" && !info.capabilities.includes("tools")) ||
+      (requiresTools && !info.capabilities.includes("tools")) ||
       (purpose === "vision" && !info.capabilities.includes("vision"))) {
     throw new ModelFailure("unsupported");
   }
@@ -27,15 +27,16 @@ async function checkLocal({model, signal, purpose}: Attempt) {
 export async function resolveModel(attempt: Attempt): Promise<LanguageModel> {
   const {model, signal} = attempt;
   const provider = registry.get(model.provider);
-  if (!provider || !isFree(model)) throw new ModelFailure("configuration");
+  if (!provider || (!isFree(model) && !priced(model)) || !attempt.authorize()) throw new ModelFailure("configuration");
   if (provider.local) await checkLocal(attempt);
   signal.throwIfAborted();
   const apiKey = provider.local ? "ollama" : credential(provider);
   if (!apiKey) throw new ModelFailure("configuration");
 
+  let sent=false;
   const transport: typeof fetch = async (url, init) => {
     signal.throwIfAborted();
-    if (!attempt.authorize()) throw new ModelFailure("denied");
+    if (sent || !attempt.authorize()) throw new ModelFailure("denied");
     const endpoint = url instanceof Request ? url.url : String(url);
     if (endpoint !== provider.endpoint + "/chat/completions" || typeof init?.body !== "string") {
       throw new ModelFailure("configuration");
@@ -50,6 +51,7 @@ export async function resolveModel(attempt: Attempt): Promise<LanguageModel> {
     }
     // Redact string values before encoding, leaving the authorization header untouched.
     const payload = JSON.stringify(body, (_key, value) => typeof value === "string" ? redact(value) : value);
+    sent=true;
     const response = await fetch(endpoint, {...init, body:payload, signal, redirect:"error"});
     attempt.headers(response.headers);
     return response;

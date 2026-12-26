@@ -24,10 +24,11 @@ ActionTracker.prototype.updateStatus = function(id,status,result) {
 };
 if (point === "pause") {
   process.env.OPENROUTER_API_KEY = "crash-test-credential";
-  const gateway = new ModelGateway({models:[
+  const gateway = new ModelGateway({profiles:{limited:{models:["openrouter/free"],maxRequests:4}},models:[
     {id:"openrouter/free",billing:"free",inputCost:0,outputCost:0,tools:true},
   ]});
   const session = new RoutingSession(gateway,{pause:async()=>process.exit(73)});
+  await session.useProfile("limited");
   globalThis.fetch = async()=>Response.json({error:{message:"shared quota exhausted",code:429}},
     {status:429,headers:{"Retry-After":"120"}});
   await planner.runPlan(plan.id,async()=>false,path.join(root,"work"),{routing:session});

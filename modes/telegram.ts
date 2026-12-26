@@ -316,7 +316,7 @@ export async function startTelegramBot(store = new TaskStore()): Promise<void> {
         "/help - Show commands\n" +
         "/ping - Check the bot\n" +
         "/id - Show your Telegram user ID\n" +
-        "/new node-ts NAME PATH - Create and verify an HTTP project\n/repair PATH - Check and repair a trusted TypeScript project\n/browser PATH - Check a static site from private chat\n/memory - Manage workspace notes in private chat\n/git - Review Git status and diffs\n/changes ID - Review KYRO file changes\n/rollback ID PATH - Review a reverse diff\n/repo - Inspect repository in private chat\n/spec <goal> - Review a feature specification in private chat\n/revise ID feedback - Revise a draft\n/replan ID feedback - Replan after a failed check\n/plan <goal> - Generate and run a plan\n/cancel <plan ID> - Stop a plan\n/tasks - Saved tasks\n/task <plan ID> - Review task\n/resume <plan ID> - Resume paused or interrupted work\n/model help - Model settings\n/providers - Provider health",
+        "/new node-ts NAME PATH - Create and verify an HTTP project\n/repair PATH - Check and repair a trusted TypeScript project\n/browser PATH - Check a static site from private chat\n/memory - Manage workspace notes in private chat\n/git - Review Git status and diffs\n/changes ID - Review KYRO file changes\n/rollback ID PATH - Review a reverse diff\n/repo - Inspect repository in private chat\n/spec <goal> - Review a feature specification in private chat\n/revise ID feedback - Revise a draft\n/replan ID feedback - Replan after a failed check\n/plan <goal> - Generate and run a plan. Optional next line in private chat: profile: NAME\n/cancel <plan ID> - Stop a plan\n/tasks - Saved tasks\n/task <plan ID> - Review task\n/resume <plan ID> - Resume paused or interrupted work\n/model help - Model settings\n/providers - Provider health",
     );
   });
 
@@ -327,7 +327,7 @@ export async function startTelegramBot(store = new TaskStore()): Promise<void> {
         "/help - Show commands\n" +
         "/ping - Check the bot\n" +
         "/id - Show your Telegram user ID\n" +
-        "/new node-ts NAME PATH - Create and verify an HTTP project\n/repair PATH - Check and repair a trusted TypeScript project\n/browser PATH - Check a static site from private chat\n/git - Review Git status and diffs\n/changes ID - Review KYRO file changes\n/rollback ID PATH - Review a reverse diff\n/repo - Inspect repository in private chat\n/spec <goal> - Review a feature specification in private chat\n/revise ID feedback - Revise a draft\n/replan ID feedback - Replan after a failed check\n/plan <goal> - Generate and run a plan\n/cancel <plan ID> - Stop a plan\n/tasks - Saved tasks\n/task <plan ID> - Review task\n/resume <plan ID> - Resume paused or interrupted work\n/model help - Model settings\n/providers - Provider health",
+        "/new node-ts NAME PATH - Create and verify an HTTP project\n/repair PATH - Check and repair a trusted TypeScript project\n/browser PATH - Check a static site from private chat\n/git - Review Git status and diffs\n/changes ID - Review KYRO file changes\n/rollback ID PATH - Review a reverse diff\n/repo - Inspect repository in private chat\n/spec <goal> - Review a feature specification in private chat\n/revise ID feedback - Revise a draft\n/replan ID feedback - Replan after a failed check\n/plan <goal> - Generate and run a plan. Optional next line in private chat: profile: NAME\n/cancel <plan ID> - Stop a plan\n/tasks - Saved tasks\n/task <plan ID> - Review task\n/resume <plan ID> - Resume paused or interrupted work\n/model help - Model settings\n/providers - Provider health",
     );
   });
 
@@ -416,6 +416,12 @@ export async function startTelegramBot(store = new TaskStore()): Promise<void> {
       }
     }
     const requestLines = rawRequest.split(/\r?\n/);
+    const profiles=requestLines.filter(line=>/^\s*profile\s*:/i.test(line));
+    const profile=profiles[0]?.replace(/^\s*profile\s*:/i,"").trim();
+    if (profiles.length && (revise || ctx.chat.type!=="private" || profiles.length!==1 || !profile ||
+        !Object.hasOwn(modelGateway().config.profiles,profile) || modelGateway().config.profiles[profile]!.maxCostUsd)) {
+      return ctx.reply("Use one configured free profile on a new /plan or /spec in private chat.");
+    }
     const workspaceLine = requestLines.find((line) =>
       /^workspace\s*:/i.test(line),
     );
@@ -448,9 +454,7 @@ export async function startTelegramBot(store = new TaskStore()): Promise<void> {
       return;
     }
 
-    const goalLines = workspaceLine
-      ? requestLines.filter((line) => line !== workspaceLine)
-      : requestLines;
+    const goalLines=requestLines.filter(line=>line!==workspaceLine && line!==profiles[0]);
 
     const goal = goalLines.join("\n").trim();
 
@@ -468,6 +472,7 @@ export async function startTelegramBot(store = new TaskStore()): Promise<void> {
       const planner = prior?.planner ?? new Planner(store,owner(ctx.from.id,ctx.chat.id));
       const routing = prior?.routing ?? session(ctx.chat.id);
       routing.bindWorkspace(workspacePath);
+      if (profile) await routing.useProfile(profile);
       const plan = revise ? await planner.reviseSpecification(previousId,feedback.join(" "),routing)
         : detailed ? await planner.createSpecification(goal,routing) : await planner.createPlan(goal, routing);
 
@@ -494,7 +499,7 @@ export async function startTelegramBot(store = new TaskStore()): Promise<void> {
         .join("\n\n");
 
       const detail=plan.specification ? review(plan.specification)+"\n\nTo revise, send /revise "+plan.id+" followed by feedback." : stepsText;
-      const proposal = `Plan ${plan.id}\nGoal: ${plan.goal}\nWorkspace: ${workspacePath}\n\n${detail}`;
+      const proposal = `Plan ${plan.id}\nGoal: ${plan.goal}\nWorkspace: ${workspacePath}\n${routing.policy ? "Profile "+routing.policy.name+"\n" : ""}\n${detail}`;
       if (redact(proposal) !== proposal) {
         activePlans.delete(plan.id);
         throw new Error("Sensitive plan blocked");

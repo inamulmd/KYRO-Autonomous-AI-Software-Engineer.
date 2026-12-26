@@ -62,8 +62,8 @@ function stream(write=false, incomplete=false) {
 const failure = (status:number,message:string) =>
   Response.json({error:{code:status,message}},{status,headers:{"Retry-After":"5"}});
 
-function fixture() {
-  const planner=new Planner();
+function fixture(store?:TaskStore) {
+  const planner=new Planner(store);
   const goal="Create a file named done.txt and verify it";
   const plan=planner.createPlanFromSteps(goal,[{id:"one",description:goal,dependencies:[]}]);
   return {planner,plan};
@@ -426,4 +426,70 @@ test("Planner and Agent requests receive only active, relevant workspace memory 
     assert.doesNotMatch(body,/External workspace note|Private chat note|Thumbnail cache|Outdated advice/);
   }
   assert.doesNotMatch(JSON.stringify(store.inspect("cli",plan.id)),/Done reports use plain text/);
+});
+
+test("Phase 10 replays one prepared workflow independently and after a quota failure",async t=>{
+  const {root,gateway}=setup(t,{models:[primary,gemini,groq],profiles:{
+    first:{models:[primary.id]},second:{models:[gemini.id]},
+    both:{models:[primary.id,gemini.id]},
+  }});
+  const db=fs.mkdtempSync(path.join(tmpdir(),"kyro-task-policy-"));
+  const store=new TaskStore(db);
+  t.after(()=>{store.close();fs.rmSync(db,{recursive:true,force:true});});
+  const sent:string[]=[];
+  let fail=false;
+  t.mock.method(globalThis,"fetch",async (url:string,init:RequestInit)=>{
+    const body=JSON.parse(String(init.body));
+    sent.push(body.model);
+    assert.equal(url,registry.get(body.model===primary.id ? "openrouter" : "gemini")!.endpoint+"/chat/completions");
+    if (fail && body.model===primary.id) return failure(429,"account quota exhausted");
+    if (body.messages.some((m:{role:string})=>m.role==="tool")) {
+      assert.match(String(init.body),/Verified 4 bytes/);
+      return stream();
+    }
+    return stream(true);
+  });
+  for (const [name,expected] of [
+    ["first",[primary.id,primary.id]],["second",[gemini.id,gemini.id]],["both",[primary.id,gemini.id,gemini.id]],
+  ] as const) {
+    fail=name==="both";
+    sent.length=0;
+    const session=new RoutingSession(gateway);
+    session.bindWorkspace(root);
+    await session.useProfile(name);
+    const {plan:prepared,planner}=fixture(store);
+    let approvals=0;
+    const result=await planner.runPlan(prepared.id,async()=>{approvals++;return true;},root,{routing:session});
+    assert.equal(result.status,"completed",JSON.stringify(result.steps));
+    assert.deepEqual(sent,expected);
+    assert.equal(approvals,1);
+    assert.equal(fs.readFileSync(path.join(root,"done.txt"),"utf8"),"KYRO");
+    assert.equal(fs.readFileSync(path.join(root,"count.txt"),"utf8").trim(),"once");
+    const data=store.inspect("cli",prepared.id).data;
+    assert.deepEqual(data.policy,session.policy);
+    assert.equal(data.requests,expected.length);
+    assert.match(store.summary("cli",prepared.id),/estimated cost including reservations USD 0.000000/);
+    for (const file of ["done.txt","count.txt"]) fs.unlinkSync(path.join(root,file));
+  }
+  // The third provider is available, but the profile cannot fall through to it.
+  gateway.disabled.add("gemini");
+  const restricted=new RoutingSession(gateway);
+  restricted.bindWorkspace(root);
+  await restricted.useProfile("both");
+  await assert.rejects(restricted.request(request,async()=>assert.fail("Unapproved provider")),RoutingPaused);
+  assert.equal(restricted.requests,0);
+});
+
+test("Ollama structured repair checks completion without requiring unrelated tools",async t=>{
+  const {session}=setup(t,{models:[{...local,tools:false,tasks:["debug"]}]});
+  const {resolveModel}=await import("./client.js");
+  let probes=0;
+  t.mock.method(globalThis,"fetch",async (url:string)=>{
+    probes++;
+    assert.match(url,/\/api\/show$/);
+    return Response.json({capabilities:["completion"]});
+  });
+  await session.request({...request,purpose:"debug",structured:true},resolveModel);
+  await assert.rejects(session.request({...request,purpose:"debug"},resolveModel),RoutingPaused);
+  assert.equal(probes,1);
 });

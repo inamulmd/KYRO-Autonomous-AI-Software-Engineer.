@@ -7,7 +7,7 @@ export function formatEvent(e: RouteEvent) {
     (e.retryAt ? " | Next eligibility check " + new Date(e.retryAt).toISOString() : " | Reset unknown");
   if (e.event === "failure") return "[WARNING] " + e.model + " " + e.reason;
   if (e.event === "switch") return "[SWITCH] " + e.from + " -> " + e.model + " (" + e.reason + ")";
-  return "[" + e.event.toUpperCase() + "] " + e.model;
+  return "[" + e.event.toUpperCase() + "] " + e.model + (e.reason ? " | "+e.reason : "");
 }
 
 export function isRoutingCommand(input: string) {
@@ -39,7 +39,7 @@ function providerCommand(args: string[], gateway: ReturnType<typeof modelGateway
   const last = gateway.recent.at(-1);
   const mode = pool.localOnly || gateway.localOnly ? "LOCAL_ONLY" :
     gateway.privacyFirst ? "PRIVACY_FIRST" : gateway.manual ? "MANUAL" : "AUTO";
-  const lines = [`FREE_ONLY / ${mode} / USD 0. Last route ${last?.provider ?? "-"}/${last?.model ?? "-"}`];
+  const lines = [`Default FREE_ONLY / ${mode} / USD 0. Last route ${last?.provider ?? "-"}/${last?.model ?? "-"}`];
   for (const [key,p] of registry) {
     const models = pool.models.filter(m => m.provider === key);
     const health = models.map(m => gateway.health.get(m.id)!);
@@ -81,8 +81,13 @@ export async function modelCommand(input: string, gateway = modelGateway()) {
   const models = pool.models;
   const target = models.find(m => m.id === args[0]);
   switch (command) {
+    case "profiles":
+      return Object.entries(pool.profiles).map(([name,p])=>name+" | "+p.strategy+" | "+p.complexity+
+        " | "+p.models.join(", ")+" | "+(p.maxCostUsd ? "CLI confirmation required, task USD "+p.maxCostUsd : "FREE_ONLY"))
+        .join("\n") || "No task profiles configured.";
     case "budget":
-      return "FREE_ONLY. Daily limit USD 0. Paid and unknown prices are disabled.";
+      return "Default FREE_ONLY, USD 0. "+(pool.maxDailyCostUsd ?
+        "Confirmed CLI profiles only. UTC daily estimate limit USD "+pool.maxDailyCostUsd : "Paid and unknown prices are disabled.");
     case "history":
       return gateway.recent.slice(-12).map(formatEvent).join("\n") || "No routing events.";
     case "discover":
@@ -93,6 +98,7 @@ export async function modelCommand(input: string, gateway = modelGateway()) {
       }
     case "local":
     case "privacy":
+      if (command==="local") gateway.billingEpoch++;
       gateway.localOnly = command === "local";
       gateway.privacyFirst = true;
       gateway.manual = "";
@@ -100,6 +106,7 @@ export async function modelCommand(input: string, gateway = modelGateway()) {
     case "reset":
     case "free":
     case "auto":
+      if (command==="free" || command==="reset") gateway.billingEpoch++;
       gateway.manual = "";
       gateway.localOnly = false;
       gateway.privacyFirst = pool.privacyFirst;
@@ -141,14 +148,14 @@ export async function modelCommand(input: string, gateway = modelGateway()) {
     case "usage":
     case "status": break;
     default:
-      return "/providers | /budget | /models | /model auto, free, local, privacy, use ID, discover, enable ID, disable ID, fallback ID ..., strategy NAME, reset, health, usage, history, budget";
+      return "/providers | /budget | /models | /model auto, free, local, privacy, use ID, discover, enable ID, disable ID, fallback ID ..., strategy NAME, reset, health, usage, history, profiles, budget";
   }
   const lines = [...models].sort((a,b)=>a.priority-b.priority).map(m => {
     const h = gateway.health.get(m.id)!;
     const left = Math.ceil((gateway.resetAt(m)-gateway.now())/1000);
     const state = !gateway.eligible(m) ? "disabled or excluded" : left > 0 ? "cooldown " + left + "s" : "eligible";
     if (command === "usage") return m.id + " reported input/output tokens " +
-      (h.usageReports ? h.inputTokens + "/" + h.outputTokens : "unknown") + ", USD 0";
+      (h.usageReports ? h.inputTokens + "/" + h.outputTokens : "unknown") + (isFree(m) ? ", USD 0" : ", see task cost records");
     if (command === "health") return m.id + " " + state + ", ok/fail " + h.successes + "/" + h.failures +
       ", limits " + h.rateLimits + ", avg " + Math.round(h.latencyMs) + "ms, valid plans " +
       h.validPlans + "/" + h.plans + ", valid turns " + h.validTurns + "/" + h.toolTurns +

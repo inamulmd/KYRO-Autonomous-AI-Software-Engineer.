@@ -330,8 +330,9 @@ Enter these commands at the CLI mode prompt or in the owner-authorized Telegram 
 | `/model use ID`, `/model auto`, `/model free` | Pin a free model or return to automatic free routing |
 | `/model enable ID`, `/model disable ID` | Change model eligibility |
 | `/model fallback ID1 ID2` | Prioritize the listed models ahead of other eligible models |
-| `/model strategy NAME` | Choose priority, speed, reliable, task, quality, cost or balanced |
+| `/model strategy NAME` | Choose priority, speed, reliable, task, quality, cost, balanced or adaptive |
 | `/model health`, `/model usage`, `/model history`, `/model budget` | Inspect outcomes, reported tokens, recent routing events and spending policy |
+| `/model profiles` | List the configured task profiles, eligible model IDs and spending policy |
 | `/model reset` | Restore the configured selection and ordering. Existing cooldowns remain in effect. |
 
 For a fixed pool, set `KYRO_MODEL_POOL` to a JSON object in the environment before launch. This PowerShell example keeps automatic catalog discovery off and limits requests to the free alias.
@@ -344,7 +345,7 @@ For multiple candidates add entries with current IDs from [OpenRouter's model ca
 
 ### Enable additional providers
 
-Copy [the example pool](docs/model-pool.example.json) to a private location outside the repository. Replace the sample paths and model names. Remove any providers you do not intend to use. Check tool support, structured output support and context limits for each model. Only OpenRouter supports automatic catalog discovery. The other adapters use the explicit model list.
+Copy [the example pool](docs/model-pool.example.json) to a private location outside the repository. Replace the sample paths and model names. Remove any providers you do not intend to use. Update model IDs in both the model list and any profiles that reference them. Check tool support, structured output support and context limits for each model. Only OpenRouter supports automatic catalog discovery. The other adapters use the explicit model list.
 
 ```powershell
 $env:KYRO_MODEL_POOL = Get-Content -LiteralPath "$HOME\.kyro\model-pool.json" -Raw
@@ -356,7 +357,50 @@ npx tsx index.ts wakeup
 - `ollama` uses the [local API](https://docs.ollama.com/api/openai-compatibility) at `127.0.0.1:11434`. Start the server with [cloud features disabled](https://docs.ollama.com/faq) using `OLLAMA_NO_CLOUD=1`. Choose a small installed quantized model for a 16 GB laptop. KYRO checks local metadata before sending a prompt and rejects models marked as remote. List only tasks the model can handle in `tasks`. The example limits it to chat, inspection, documentation and planning.
 - Set `localOnly: true` to keep all inference local or use `localWorkspaces` for selected directories. KYRO also blocks cloud inference in descendants and in parent workspaces that could read those directories. A conversation or task that uses the local-only lock keeps it until it ends. `privacyFirst: true` allows cloud fallback. For confidential projects use the CLI, since Telegram itself receives submitted goals and approval details.
 - Each enabled cloud destination can receive the prompt, prior tool calls, source excerpts and execution evidence for that workspace. Redaction handles configured keys and common secret patterns. Keep sensitive files out of model-accessible directories.
-- Provider priority defaults to OpenRouter, Gemini, Groq, then Ollama. Compatible models within the active provider come first after a model-specific failure. Set `autoModelSwitch` or `autoProviderSwitch` to false to restrict fallback. The default attempt limit is four per decision. Increase `maxAttempts` if your intended chain is longer (maximum ten). Usage and cooldowns are process-local. Missing quota data is shown as unknown.
+- Provider priority defaults to OpenRouter, Gemini, Groq, then Ollama. Compatible models within the active provider come first after a model-specific failure. Set `autoModelSwitch` or `autoProviderSwitch` to false to restrict fallback. The default attempt limit is four per decision. Increase `maxAttempts` if your intended chain is longer (maximum ten). Provider statistics and cooldowns are process-local. Task history and daily spending estimates persist in SQLite. Missing quota data is shown as unknown.
+
+### Route a single task
+
+Use a profile to narrow the models and limits for one task. For example, add this top-level field to the fixed pool above, keeping the existing `models` list.
+
+```json
+{
+  "profiles": {
+    "review": {
+      "models": ["openrouter/free"],
+      "strategy": "adaptive",
+      "complexity": "complex",
+      "maxRequests": 12,
+      "maxReportedTokens": 60000
+    }
+  }
+}
+```
+
+Run `/model profiles` at the CLI mode prompt. Then enter `agent --profile review E:\Projects\Example` or `planner --profile review E:\Projects\Example`. Omit the directory to use the current workspace. A planner shares its profile and counters across plan generation, retries and execution. In the owner's private Telegram chat, put a free profile on its own line in a new `/plan` or `/spec` request.
+
+```text
+/plan Review the checkout flow and summarize missing tests
+workspace: E:\Projects\Example
+profile: review
+```
+
+The profile can only narrow existing permissions. Unknown names, incompatible model lists and missing capabilities prevent dispatch. Provider order, local-only settings, manual pins and workspace restrictions still apply. To restrict a task to one model, list only its ID. Include a structured model for planning and a tool-capable model for execution. If you allow multiple providers, each authorized destination may receive prior tool results. Review the list before submitting private code.
+
+Profiles default to `adaptive` with `complexity` set to `auto`. Among candidates at the same provider priority, the gateway weighs the task type, available context, declared reasoning support and quality, observed reliability, response time and estimated share of the task budget. Planning, debugging, review and larger requests favor reasoning and quality. Short chat, inspection and documentation requests favor speed. Choose `simple` or `complex` to override the heuristic. For free models the cost term is zero.
+
+The request cap counts retries. The token threshold uses provider reports and is checked before each attempt. A single response can cross it. Use `/task ID` to check reported tokens, incomplete usage reports and estimated spending. A recovered free task requires the same profile name and a subset of the original model and provider pairs. The stricter saved or configured request and token limit wins.
+
+### Control estimated inference costs
+
+**Default spending is USD 0.** The example pool leaves paid inference disabled. Paid execution is limited to explicitly confirmed CLI Agent and Planner profiles. Telegram, ordinary tasks and free profiles cannot use them. KYRO never upgrades a free request to a paid one.
+
+For a paid task, the operator must configure all of the following locally.
+
+- Set a positive `maxDailyCostUsd` in the pool and a positive `maxCostUsd` in a separate named profile. Use only individually named OpenRouter `vendor/model` IDs in this profile. Each needs `billing` set to `paid`, both `inputCost` and `outputCost` in USD **per token**, a positive combined rate, and accurate context and output limits.
+- Include the exact absolute directory in `providerOptions.openrouter.workspaces` and keep OpenRouter enabled. Confirm the displayed workspace, model list, rates and limits at the CLI prompt for that task. The default answer is no. Authorization covers retries within the listed models and expires with the task. An interrupted paid task requires a fresh task and confirmation.
+
+KYRO reserves the maximum estimated input and output cost within the declared context before each dispatch. The SQLite ledger uses integer millionths of a dollar and UTC dates across processes sharing the same task database. Complete reported usage replaces the reservation. Missing or incomplete usage retains the reservation, including after a crash. Check `/budget` at the CLI mode prompt for today's total. Rates, context limits and usage reports can be inaccurate and other charges can apply. Set a provider-side limit for actual billing.
 
 ### Pause and resume
 

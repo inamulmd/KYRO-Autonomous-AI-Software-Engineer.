@@ -25,7 +25,7 @@ export const modelSchema = z.strictObject({
 }).refine(m => m.maxOutput < m.context);
 
 export type Model = z.output<typeof modelSchema>;
-export const strategies = ["priority", "speed", "reliable", "task", "quality", "cost", "balanced"] as const;
+export const strategies = ["priority", "speed", "reliable", "task", "quality", "cost", "balanced", "adaptive"] as const;
 const workspace = z.string().refine(value => path.isAbsolute(value));
 const providerOptions = z.strictObject({
   enabled: z.boolean().default(true),
@@ -34,7 +34,19 @@ const providerOptions = z.strictObject({
   unbilled: z.boolean().default(false),
   concurrency: positive.max(10).default(1),
 });
+const dollars=z.number().nonnegative().max(10000).refine(n=>n===0 || n>=0.000001).default(0);
+const profile = z.strictObject({
+  models:z.array(z.string()).min(1).max(100),
+  strategy:z.enum(strategies).default("adaptive"),
+  complexity:z.enum(["auto","simple","complex"]).default("auto"),
+  maxRequests:positive.max(500).optional(),
+  maxReportedTokens:positive.optional(),
+  maxCostUsd:dollars,
+});
+export type Profile = z.output<typeof profile>;
 const schema = z.strictObject({
+  profiles:z.record(z.string().regex(/^[a-z][a-z0-9_-]{0,39}$/),profile).default({}),
+  maxDailyCostUsd:dollars,
   providerOptions: z.record(z.string(), providerOptions).default({}),
   localWorkspaces: z.array(workspace).default([]),
   localOnly: z.boolean().default(false),
@@ -61,7 +73,18 @@ export const defaultPool: PoolInput = {
 export function parsePool(input: PoolInput) {
   const parsed = schema.safeParse(input);
   if (!parsed.success) throw new Error("Invalid KYRO model pool configuration");
-  return parsed.data;
+  const pool=parsed.data;
+  for (const [name,p] of Object.entries(pool.profiles)) {
+    const paid=p.maxCostUsd>0;
+    if (redact(name)!==name || new Set(p.models).size!==p.models.length ||
+        (paid && (!pool.maxDailyCostUsd || pool.providerOptions.openrouter?.unbilled || !pool.providerOptions.openrouter?.workspaces?.length)) ||
+        p.models.some(id=>{
+          const model=pool.models.find(m=>m.id===id);
+          return !model || !pool.allowedProviders.includes(model.provider) ||
+            !(paid ? priced(model) : isFree(model));
+        })) throw new Error("Invalid model profile or billing policy");
+  }
+  return pool;
 }
 
 export function configuredPool(): PoolInput {
@@ -71,6 +94,13 @@ export function configuredPool(): PoolInput {
   } catch {
     throw new Error("Invalid KYRO_MODEL_POOL. Check the JSON and model settings.");
   }
+}
+
+// A paid task can only use explicitly named OpenRouter models with both rates known.
+export function priced(m:Model) {
+  return m.provider==="openrouter" && m.billing==="paid" &&
+    /^[a-z0-9_.-]+\/[a-z0-9_.-]+$/i.test(m.id) && !m.id.toLowerCase().startsWith("openrouter/") &&
+    m.inputCost!==undefined && m.outputCost!==undefined && m.inputCost+m.outputCost>0;
 }
 
 export function isFree(m: Model) {

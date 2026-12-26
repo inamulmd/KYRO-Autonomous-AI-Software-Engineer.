@@ -1,3 +1,4 @@
+import { DailySpend, usd } from "../ai/task-routing.js";
 import { capture, ChangeReview, initializeCheckpoints } from "./git/checkpoints.js";
 import { specificationSchema, stepsFor, trace } from "./spec/specification.js";
 import { ProjectMemory } from "./memory/store.js";
@@ -41,6 +42,8 @@ const snapshot = z.object({
   cooldowns: z.object({providers:deadlines,models:deadlines}),
   active: z.string(), history: z.array(event), providers: z.array(z.string()),
   requestLimit: count, tokenLimit: count,
+  policy:z.object({name:z.string(),paid:z.boolean(),models:z.array(z.object({id:z.string(),provider:z.string()}))}).optional(),
+  costMicros:count.default(0), missingUsage:count.default(0),
 });
 export type SavedTask = z.infer<typeof snapshot>;
 export type Recovery = { data: SavedTask; revision: number };
@@ -79,6 +82,7 @@ function statusOf(row: Record<string,unknown>, data: SavedTask) {
 export class TaskStore {
   private readonly db: DatabaseSync;
   readonly memory: ProjectMemory;
+  readonly spending: DailySpend;
 
   constructor(readonly directory = path.join(homedir(), ".kyro")) {
     mkdirSync(directory, {recursive:true, mode:0o700});
@@ -92,6 +96,7 @@ export class TaskStore {
       ) STRICT;
       CREATE INDEX IF NOT EXISTS tasks_by_owner ON tasks(owner,updated DESC);
     `);
+    this.spending=new DailySpend(this.db);
     initializeCheckpoints(this.db);
     this.memory=new ProjectMemory(this.db);
   }
@@ -119,6 +124,9 @@ export class TaskStore {
       ...(data.specification ? ["Specification revision "+data.specification.revision+
         (data.specification.parent ? " | previous "+data.specification.parent : ""),
         data.specification.product,data.specification.design,trace(data.specification,data.steps,data.actions)] : []),
+      ...(data.policy ? ["Profile "+data.policy.name+" | "+data.policy.models.map(m=>m.provider+"/"+m.id).join(", ")] : []),
+      "Reported tokens "+data.tokens+"/"+data.tokenLimit+" | incomplete usage "+data.missingUsage+
+        " | estimated cost including reservations "+usd(data.costMicros),
       "Model requests "+data.requests+" | turns "+data.turns+" | tools "+data.tools,
       ...data.steps.map(s=>s.status+" | "+s.description+(data.kind==="repair" || data.kind==="browser" || data.specification ? " | "+(s.error ?? s.result ?? "") : "")),
       ...data.actions.map(a=>[a.status,a.type,a.path,a.userApproved ? "approved" : "",a.evidence].filter(Boolean).join(" | ")),
@@ -192,6 +200,7 @@ export class TaskStore {
         ...(kind!=="plan" && {tools:actions.filter(a=>["running","executed","failed"].includes(a.status)).length}),
         readOnly:!!task.options.readOnly, localLocked:routing.localLocked, providers,
         cooldowns:routing.cooldowns(),
+        policy:routing.policy,costMicros:routing.costMicros,missingUsage:routing.missingUsage,
         requests:routing.requests, tokens:routing.reportedTokens, active:routing.active, history:routing.history,
         requestLimit:routing.requestLimit, tokenLimit:routing.tokenLimit,
       }), (_key,value)=> typeof value==="string" ? redact(value) : value);

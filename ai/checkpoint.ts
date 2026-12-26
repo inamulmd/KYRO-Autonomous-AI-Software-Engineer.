@@ -14,6 +14,8 @@ export interface PauseRecord {
   steps: number;
   requests: number;
   reportedTokens: number;
+  profile?: string | undefined;
+  costMicros?:number;
   turns: number;
   tools: number;
   reason: string;
