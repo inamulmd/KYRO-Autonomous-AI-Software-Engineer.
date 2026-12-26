@@ -1,0 +1,73 @@
+{
+  "goal": "Calculate shipping in integer cents. Negative subtotals return null. Standard shipping is 500 cents below 5000 cents and free at or above 5000. Express always adds 250 cents to the standard fee.",
+  "file": "shipping.mjs",
+  "entry": "shipping",
+  "examples": [
+    {
+      "name": "standard basket",
+      "args": [
+        1000,
+        false
+      ],
+      "expected": 500
+    },
+    {
+      "name": "large basket",
+      "args": [
+        6000,
+        false
+      ],
+      "expected": 0
+    },
+    {
+      "name": "express basket",
+      "args": [
+        1000,
+        true
+      ],
+      "expected": 750
+    }
+  ],
+  "acceptance": [
+    {
+      "name": "below threshold",
+      "args": [
+        4999,
+        false
+      ],
+      "expected": 500
+    },
+    {
+      "name": "threshold",
+      "args": [
+        5000,
+        false
+      ],
+      "expected": 0
+    },
+    {
+      "name": "threshold express",
+      "args": [
+        5000,
+        true
+      ],
+      "expected": 250
+    },
+    {
+      "name": "large express",
+      "args": [
+        8200,
+        true
+      ],
+      "expected": 250
+    },
+    {
+      "name": "invalid subtotal",
+      "args": [
+        -1,
+        false
+      ],
+      "expected": null
+    }
+  ]
+}

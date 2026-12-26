@@ -6,6 +6,7 @@ A local TypeScript AI coding assistant with CLI and Telegram interfaces. It supp
 
 ## Features
 
+- **Team verification** lets a coding agent propose a module change and an independent reviewer suggest edge cases. See [the team guide](#verify-a-change-with-a-coder-and-reviewer).
 - **Background jobs** schedule Agent tasks, run up to two independent workspaces concurrently and lock conflicting directories. See [the queue guide](#schedule-background-agent-tasks).
 - **Task recovery** saves Agent and Planner progress locally and lets you review interrupted tasks before resuming.
 - **CLI modes:** new project, repair, browser verification, specification, repository inspection, Git review, memory, chat, agent, and planner.
@@ -116,6 +117,35 @@ Example:
 Use `/cancel <plan ID>` to stop a pending or running plan. Plan and action approvals expire after five minutes. Use a private chat. Telegram receives the action details, including file contents for review. Large proposals are attached as text documents. Use the local CLI for private work.
 
 The bot first displays the proposed plan. Approving the plan starts execution; individual staged actions are shown with **Approve actions** and **Reject actions** buttons. Keep the terminal running while using the bot. The Agent and shell commands run on the machine hosting the Node.js process, not inside Telegram.
+
+## Verify a change with a coder and reviewer
+
+Use this opt-in CLI workflow for one existing, self-contained JavaScript module. A coordinator assigns one writer and a separate reviewer. Neither role receives file tools or shell access. The coordinator runs approved checks and offers a final diff only after the proposed code passes.
+
+**Try the offline benchmark** without a provider key. It runs five pairs of scripted proposals in temporary projects. [Benchmark results and limitations](docs/BENCHMARKS.md) explain what was measured.
+
+```powershell
+npm.cmd run benchmark:team
+```
+
+**Try a live task** with a configured free model that supports structured output. Use a fresh copy of the example outside the KYRO repository.
+
+```powershell
+$demo = Join-Path ([System.IO.Path]::GetTempPath()) ("kyro-shipping-" + [guid]::NewGuid())
+Copy-Item -LiteralPath .\examples\team-shipping -Destination $demo -Recurse
+npx.cmd tsx index.ts team $demo
+```
+
+Use `--solo` for the same coder and verification process without reviewer probes. Add `--profile NAME` to narrow eligible models. For a fair comparison, start each mode on its own unchanged copy. Roles use separate model requests and may use the same model. A local Ollama model needs the relevant `code` and `review` entries in its task list.
+
+1. Review the workspace, goal, target file and possible model destinations. Confirm before sending the source, examples and development feedback. The acceptance section stays with the coordinator.
+2. The coder returns a full replacement for the specified file. The reviewer can propose up to four additional cases. Conflicting expectations or an attempted write outside the contract stop the task.
+3. Inspect the entire proposed module and the development checks. Approve only code you trust. A failed development check allows one revision and another review of the proposed code. The coordinator evaluates the final candidate against the unchanged acceptance cases in a separate process. Failed acceptance leaves the original untouched.
+4. Review the final file diff separately. KYRO checks the source and manifest again before applying the change and verifies the written bytes. Use the task ID at the interactive CLI prompt with `/task ID`, `/changes ID` or `/rollback ID`. Review interrupted work before starting a fresh task.
+
+For a custom task, use [kyro.team.json](examples/team-shipping/kyro.team.json) as the contract. Provide a `goal`, a relative `file` ending in `.mjs`, a named synchronous function export in `entry`, 1 to 12 public `examples` and 1 to 24 local `acceptance` cases. Each case has a unique name, a unique list of up to eight scalar JSON arguments and one scalar expected value. Each input file is limited to 16 KiB. Modules must be self-contained and side-effect free.
+
+**Limits and trust.** The coder has four provider attempts and a 32,000 reported-token threshold. The reviewer has two attempts and a 16,000 threshold. Lower task settings still apply. Candidate checks run under the current account in fresh Node processes with a five-second timeout, a 64 MiB old-space setting, Node permissions and an isolated JavaScript context. Imports and host globals are unavailable in normal use. These measures cannot guarantee safe execution of hostile code. Use only trusted projects and inspect the proposed source before approving. This workflow currently uses the CLI and free routing only.
 
 ## Schedule background Agent tasks
 
@@ -487,7 +517,7 @@ npm.cmd test
 npm.cmd run typecheck
 ```
 
-Run `npm.cmd run test:browser` separately for the three Chromium integration tests after [installing the browser](#verify-a-browser-flow). The default suite checks the manifest, preview server, repair selection and approvals without launching Chromium.
+Run `npm.cmd run benchmark:team` for the paired offline evaluation. Run `npm.cmd run test:browser` separately for the three Chromium integration tests after [installing the browser](#verify-a-browser-flow). The default suite checks the manifest, preview server, repair selection and approvals without launching Chromium.
 
 These checks need no real provider credentials or Telegram connection. The suite uses temporary workspaces, local shell fixtures, simulated model turns and mocked provider responses. Git tests use local temporary repositories and worktrees without contacting a remote. The project test runs a real offline npm install and a short-lived loopback server. It needs the packages from KYRO's lockfile in the npm cache. Run `npm.cmd ci` in a fresh checkout to install dependencies and populate the cache. The separate scripts `modes/planner/test-agent-step.ts` and `modes/planner/test-agent-approval.ts` call live inference and are excluded.
 

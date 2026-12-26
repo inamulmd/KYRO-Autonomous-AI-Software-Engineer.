@@ -35,7 +35,7 @@ const action = z.object({
 const deadlines = z.array(z.tuple([z.string(),count]));
 const snapshot = z.object({
   specification: specificationSchema.optional(),
-  kind: z.enum(["plan","project","repair","browser"]).default("plan"),
+  kind: z.enum(["plan","project","repair","browser","team"]).default("plan"),
   version: z.literal(1), id: z.string(), goal: z.string(), workspace: z.string(),
   identity: z.string(), created: count, steps: z.array(step).min(1), actions: z.array(action),
   deadline: count, turns: count, tools: count, maxTurns: count, maxTools: count,
@@ -132,7 +132,7 @@ export class TaskStore {
       "Reported tokens "+data.tokens+"/"+data.tokenLimit+" | incomplete usage "+data.missingUsage+
         " | estimated cost including reservations "+usd(data.costMicros),
       "Model requests "+data.requests+" | turns "+data.turns+" | tools "+data.tools,
-      ...data.steps.map(s=>s.status+" | "+s.description+(data.kind==="repair" || data.kind==="browser" || data.specification ? " | "+(s.error ?? s.result ?? "") : "")),
+      ...data.steps.map(s=>s.status+" | "+s.description+(data.kind==="repair" || data.kind==="browser" || data.kind==="team" || data.specification ? " | "+(s.error ?? s.result ?? "") : "")),
       ...data.actions.map(a=>[a.status,a.type,a.path,a.userApproved ? "approved" : "",a.evidence].filter(Boolean).join(" | ")),
     ].join("\n"));
   }
@@ -154,6 +154,9 @@ export class TaskStore {
 
   recover(owner: string, id: string): Recovery {
     const item = this.inspect(owner,id);
+    if (item.status === "needs_review" && item.data.kind==="team") {
+      throw new Error("Interrupted team run. Review the target before starting a fresh team task.");
+    }
     if (item.status === "needs_review" && item.data.kind==="browser") {
       throw new Error("Interrupted browser check. Review the workspace and run /browser again.");
     }

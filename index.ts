@@ -13,6 +13,16 @@ program
   .description("Wake up KYRO")
   .action(runWakeup);
 
+program.command("team")
+  .description("Implement and independently verify one module from kyro.team.json")
+  .argument("<workspace>","Absolute path to a trusted project outside KYRO")
+  .option("--solo","Run the coder without reviewer probes")
+  .option("--profile <name>","Free model profile")
+  .action(async (workspace,options)=>{
+    const {teamCLI}=await import("./modes/team/cli.js");
+    await teamCLI(workspace,options);
+  });
+
 program.command("queue")
   .description("Schedule Agent tasks or control a worker. Use add, list, show, pause, resume, cancel or work.")
   .argument("[action]","Queue action","list")

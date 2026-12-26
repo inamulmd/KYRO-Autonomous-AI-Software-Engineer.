@@ -1,0 +1,365 @@
+{
+  "kind": "deterministic fixtures, real Node execution",
+  "node": "v22.14.0",
+  "platform": "win32",
+  "summary": [
+    {
+      "mode": "solo",
+      "runs": 5,
+      "passed": 20,
+      "total": 25,
+      "completed": 2,
+      "failurePercent": 60,
+      "meanMs": 635.6,
+      "estimatedCostUsd": 0,
+      "delegations": 6,
+      "approvals": 8,
+      "revisions": 1
+    },
+    {
+      "mode": "team",
+      "runs": 5,
+      "passed": 24,
+      "total": 25,
+      "completed": 4,
+      "failurePercent": 20,
+      "meanMs": 930,
+      "estimatedCostUsd": 0,
+      "delegations": 13,
+      "approvals": 12,
+      "revisions": 3
+    }
+  ],
+  "results": [
+    {
+      "scenario": "clean",
+      "mode": "solo",
+      "completed": true,
+      "elapsedMs": 601,
+      "passed": 5,
+      "total": 5,
+      "checks": 2,
+      "approvals": 2,
+      "roles": {
+        "coder": {
+          "maxRequests": 4,
+          "maxTokens": 32000,
+          "calls": 1,
+          "requests": 0,
+          "tokens": 0,
+          "costMicros": 0,
+          "ms": 1
+        },
+        "reviewer": {
+          "maxRequests": 2,
+          "maxTokens": 16000,
+          "calls": 0,
+          "requests": 0,
+          "tokens": 0,
+          "costMicros": 0,
+          "ms": 0
+        }
+      },
+      "costMicros": 0,
+      "tokens": 0,
+      "missingUsage": 0
+    },
+    {
+      "scenario": "clean",
+      "mode": "team",
+      "completed": true,
+      "elapsedMs": 583,
+      "passed": 5,
+      "total": 5,
+      "checks": 2,
+      "approvals": 2,
+      "roles": {
+        "coder": {
+          "maxRequests": 4,
+          "maxTokens": 32000,
+          "calls": 1,
+          "requests": 0,
+          "tokens": 0,
+          "costMicros": 0,
+          "ms": 1
+        },
+        "reviewer": {
+          "maxRequests": 2,
+          "maxTokens": 16000,
+          "calls": 1,
+          "requests": 0,
+          "tokens": 0,
+          "costMicros": 0,
+          "ms": 2
+        }
+      },
+      "costMicros": 0,
+      "tokens": 0,
+      "missingUsage": 0
+    },
+    {
+      "scenario": "threshold",
+      "mode": "team",
+      "completed": true,
+      "elapsedMs": 1482,
+      "passed": 5,
+      "total": 5,
+      "checks": 3,
+      "approvals": 3,
+      "roles": {
+        "coder": {
+          "maxRequests": 4,
+          "maxTokens": 32000,
+          "calls": 2,
+          "requests": 0,
+          "tokens": 0,
+          "costMicros": 0,
+          "ms": 2
+        },
+        "reviewer": {
+          "maxRequests": 2,
+          "maxTokens": 16000,
+          "calls": 1,
+          "requests": 0,
+          "tokens": 0,
+          "costMicros": 0,
+          "ms": 1
+        }
+      },
+      "costMicros": 0,
+      "tokens": 0,
+      "missingUsage": 0
+    },
+    {
+      "scenario": "threshold",
+      "mode": "solo",
+      "completed": false,
+      "elapsedMs": 547,
+      "passed": 3,
+      "total": 5,
+      "checks": 2,
+      "approvals": 1,
+      "roles": {
+        "coder": {
+          "maxRequests": 4,
+          "maxTokens": 32000,
+          "calls": 1,
+          "requests": 0,
+          "tokens": 0,
+          "costMicros": 0,
+          "ms": 1
+        },
+        "reviewer": {
+          "maxRequests": 2,
+          "maxTokens": 16000,
+          "calls": 0,
+          "requests": 0,
+          "tokens": 0,
+          "costMicros": 0,
+          "ms": 0
+        }
+      },
+      "costMicros": 0,
+      "tokens": 0,
+      "missingUsage": 0
+    },
+    {
+      "scenario": "surcharge",
+      "mode": "solo",
+      "completed": false,
+      "elapsedMs": 538,
+      "passed": 3,
+      "total": 5,
+      "checks": 2,
+      "approvals": 1,
+      "roles": {
+        "coder": {
+          "maxRequests": 4,
+          "maxTokens": 32000,
+          "calls": 1,
+          "requests": 0,
+          "tokens": 0,
+          "costMicros": 0,
+          "ms": 1
+        },
+        "reviewer": {
+          "maxRequests": 2,
+          "maxTokens": 16000,
+          "calls": 0,
+          "requests": 0,
+          "tokens": 0,
+          "costMicros": 0,
+          "ms": 0
+        }
+      },
+      "costMicros": 0,
+      "tokens": 0,
+      "missingUsage": 0
+    },
+    {
+      "scenario": "surcharge",
+      "mode": "team",
+      "completed": true,
+      "elapsedMs": 865,
+      "passed": 5,
+      "total": 5,
+      "checks": 3,
+      "approvals": 3,
+      "roles": {
+        "coder": {
+          "maxRequests": 4,
+          "maxTokens": 32000,
+          "calls": 2,
+          "requests": 0,
+          "tokens": 0,
+          "costMicros": 0,
+          "ms": 1
+        },
+        "reviewer": {
+          "maxRequests": 2,
+          "maxTokens": 16000,
+          "calls": 1,
+          "requests": 0,
+          "tokens": 0,
+          "costMicros": 0,
+          "ms": 1
+        }
+      },
+      "costMicros": 0,
+      "tokens": 0,
+      "missingUsage": 0
+    },
+    {
+      "scenario": "visible",
+      "mode": "team",
+      "completed": true,
+      "elapsedMs": 850,
+      "passed": 5,
+      "total": 5,
+      "checks": 3,
+      "approvals": 3,
+      "roles": {
+        "coder": {
+          "maxRequests": 4,
+          "maxTokens": 32000,
+          "calls": 2,
+          "requests": 0,
+          "tokens": 0,
+          "costMicros": 0,
+          "ms": 1
+        },
+        "reviewer": {
+          "maxRequests": 2,
+          "maxTokens": 16000,
+          "calls": 1,
+          "requests": 0,
+          "tokens": 0,
+          "costMicros": 0,
+          "ms": 1
+        }
+      },
+      "costMicros": 0,
+      "tokens": 0,
+      "missingUsage": 0
+    },
+    {
+      "scenario": "visible",
+      "mode": "solo",
+      "completed": true,
+      "elapsedMs": 937,
+      "passed": 5,
+      "total": 5,
+      "checks": 3,
+      "approvals": 3,
+      "roles": {
+        "coder": {
+          "maxRequests": 4,
+          "maxTokens": 32000,
+          "calls": 2,
+          "requests": 0,
+          "tokens": 0,
+          "costMicros": 0,
+          "ms": 0
+        },
+        "reviewer": {
+          "maxRequests": 2,
+          "maxTokens": 16000,
+          "calls": 0,
+          "requests": 0,
+          "tokens": 0,
+          "costMicros": 0,
+          "ms": 0
+        }
+      },
+      "costMicros": 0,
+      "tokens": 0,
+      "missingUsage": 0
+    },
+    {
+      "scenario": "invalid",
+      "mode": "solo",
+      "completed": false,
+      "elapsedMs": 555,
+      "passed": 4,
+      "total": 5,
+      "checks": 2,
+      "approvals": 1,
+      "roles": {
+        "coder": {
+          "maxRequests": 4,
+          "maxTokens": 32000,
+          "calls": 1,
+          "requests": 0,
+          "tokens": 0,
+          "costMicros": 0,
+          "ms": 0
+        },
+        "reviewer": {
+          "maxRequests": 2,
+          "maxTokens": 16000,
+          "calls": 0,
+          "requests": 0,
+          "tokens": 0,
+          "costMicros": 0,
+          "ms": 0
+        }
+      },
+      "costMicros": 0,
+      "tokens": 0,
+      "missingUsage": 0
+    },
+    {
+      "scenario": "invalid",
+      "mode": "team",
+      "completed": false,
+      "elapsedMs": 870,
+      "passed": 4,
+      "total": 5,
+      "checks": 2,
+      "approvals": 1,
+      "roles": {
+        "coder": {
+          "maxRequests": 4,
+          "maxTokens": 32000,
+          "calls": 1,
+          "requests": 0,
+          "tokens": 0,
+          "costMicros": 0,
+          "ms": 1
+        },
+        "reviewer": {
+          "maxRequests": 2,
+          "maxTokens": 16000,
+          "calls": 1,
+          "requests": 0,
+          "tokens": 0,
+          "costMicros": 0,
+          "ms": 1
+        }
+      },
+      "costMicros": 0,
+      "tokens": 0,
+      "missingUsage": 0
+    }
+  ]
+}

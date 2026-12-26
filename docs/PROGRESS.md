@@ -1,6 +1,6 @@
 # KYRO engineering progress
 
-The latest milestone is [Phase 11](#phase-11--background-and-parallel-execution). Phases 1B and 1C were pushed together as [1ba7296](https://github.com/inamulmd/KYRO-Autonomous-AI-Software-Engineer./commit/1ba72961e7d9b8c904ed9861c11d9af27acb1974). The GitHub main branch hash matched the local commit.
+The latest milestone is [Phase 12](#phase-12--multi-agent-engineering-system). Phases 1B and 1C were pushed together as [1ba7296](https://github.com/inamulmd/KYRO-Autonomous-AI-Software-Engineer./commit/1ba72961e7d9b8c904ed9861c11d9af27acb1974). The GitHub main branch hash matched the local commit.
 
 ## Milestone and objective
 
@@ -676,6 +676,58 @@ The implementation reuses Node SQLite, Commander, the Agent, the model gateway a
 
 Workers require a running terminal or bot. Running jobs pause cooperatively and keep their deadline, slot and lock. Locks coordinate KYRO processes sharing one local database. They cannot constrain independent editors, another database or external effects of shell commands. A reused process ID may delay crash detection. Inspect surviving child processes after a crash. Keep plaintext goals and events private.
 
-Estimated manual engineering and review effort is four to six developer days. Phase 11 is local. Suggested commit is `feat: schedule background KYRO jobs with shared workspace locks`.
+Estimated manual engineering and review effort is four to six developer days. Phase 11 was pushed to [KYRO main at 4adcfb8](https://github.com/inamulmd/KYRO-Autonomous-AI-Software-Engineer./commit/4adcfb89ddeb2aa43cc23e32ce34917a7aa15509). The published branch matched the local commit.
 
 Phase 12 covers multi-agent engineering. Begin by measuring a repeatable single-Agent workflow for quality, elapsed time, estimated inference cost and failures before evaluating specialist roles.
+
+## Phase 12 - Multi-agent engineering system
+
+Verified locally on Windows, 27 December 2026. The objective was to measure the value and cost of a second role on a prepared development task. Phase 11 passed all 155 regression and browser tests before work began.
+
+### Problem and product value
+
+A coder can pass visible examples while missing a boundary condition. A separate reviewer can propose an executable counterexample before the user accepts a file change. The coordinated mode remains optional because its additional calls and approvals are worthwhile only when they catch meaningful defects.
+
+### Architecture and implementation
+
+1. The coordinator locks the workspace and validates an operator-authored contract for one existing JavaScript module. It separates public requirements and examples from local acceptance checks. A free model destination list requires confirmation before any live inference.
+2. The coder can propose a replacement for exactly one file. The reviewer receives a separate structured assignment with shared source context and the draft. It may propose up to four scalar test cases. Conflicting expectations, changed inputs, invalid outputs and attempts to write other files stop the run.
+3. Provider retries share the task's existing routing policy. The coder gets up to four requests and a 32,000 reported-token threshold. Review gets two requests and 16,000 reported tokens. Lower task limits apply. Both roles have no model tools. The coordinator alone can request execution and file changes.
+4. After approval, run the candidate in a fresh permission-restricted Node process with a separate JavaScript context. The parent compares returned values to expected results. One failed development run permits one revision. A fresh process checks the final candidate against the immutable acceptance inputs. Require a separate final diff approval and verify the exact bytes. Existing task history and rollback retain the evidence.
+5. Compare these steps to the identical solo coder path with the reviewer disabled. The existing AI SDK, SQLite, Zod and Node runtime cover this workflow without an additional dependency.
+
+### Files changed
+
+| Paths | Responsibility |
+|---|---|
+| `index.ts`, `modes/team/cli.ts` | Team command, solo switch, free profile selection, context confirmation and result display |
+| `modes/team/contract.ts` | Validate the manifest, separate local acceptance cases, detect conflicts and recheck source bytes |
+| `modes/team/delegate.ts` | Role schemas and prompts, provider routing, isolated assignments and budget counters |
+| `modes/team/coordinator.ts`, `modes/task-store.ts` | Workspace locking, aggregation, approvals, revision, journal and interruption handling |
+| `modes/team/verify.ts` | Bounded child processes, restricted module evaluation and parent-side comparisons |
+| `examples/team-shipping/kyro.team.json`, `examples/team-shipping/shipping.mjs` | Prepared task, signed-off behavior and starting implementation |
+| `modes/team/fixtures.ts`, `modes/team/benchmark.ts` | Paired deterministic proposals, real verification and metric collection |
+| `modes/team/test-team.ts`, `package.json` | Regression tests and benchmark command |
+| `README.md`, `docs/REPOSITORY.md`, `docs/PROGRESS.md` | Setup, scope, implementation guide and milestone record |
+| `docs/BENCHMARKS.md`, `docs/phase-12-results.json` | Method, tradeoffs, run-level evidence and live evaluation protocol |
+
+### Verification and acceptance
+
+`npm.cmd run typecheck` passed. `node --import tsx index.ts team --help` displayed both options. The eight dedicated tests passed. `npm.cmd test` passed 160 tests and `npm.cmd run test:browser` passed three Chromium tests with no failures, skips or cancellations. `npm.cmd run --silent benchmark:team` completed ten runs and checked the journal and resulting file bytes.
+
+| Criterion | Status | Evidence |
+|---|---|---|
+| Structured delegation and independent review | PASS | Mock SDK requests used separate coder and reviewer contexts. The reviewer identified a failing boundary case and only the coder revised the file. |
+| Isolated execution and immutable checks | PASS | Tests rejected missing output, invalid scalar results and filesystem imports. The candidate lacked the normal process, require and fetch globals. Acceptance data stayed out of SDK prompts. |
+| Conflict handling and approval | PASS | Conflicting expectations, target changes, stale source, altered contracts, declined runs and cancellation prevented installation. A successful write could be rolled back. |
+| Per-role budgets and recovery | PASS | Reviewer retries stopped at the assigned request ceiling. A failed development check triggered one targeted revision. A final failure left the source unchanged. |
+| Compare quality, time, cost and failures | PASS | [Paired offline evaluation](BENCHMARKS.md) measured 20/25 versus 24/25 checks, mean 635.6 versus 930.0 ms, USD 0 inference in both modes, and 60% versus 20% failed tasks for solo versus coordinated runs. |
+| Live-model performance and other operating systems | NOT TESTED | Provider responses were simulated. The independent verifier and file operations ran on Windows. |
+
+### Remaining risks, effort and next step
+
+Only synchronous, self-contained scalar functions in one existing module are supported. Node permissions and a separate JavaScript context reduce exposure but cannot guarantee isolation of hostile code. Review the proposed source before executing it. A reviewer can give incorrect advice. The benchmark used a fixed boundary probe and scripted revisions. Both workflows missed a negative-input defect. Additional live comparisons are needed before generalizing or expanding roles.
+
+Estimated manual engineering and review effort is four to six developer days. Phase 12 is local. Suggested commit is `feat: coordinate scoped coding and independent review with verified acceptance checks`.
+
+Phase 13 covers skills, plugins and MCP. Start with read-only project skill discovery, manifest validation and explicit permission declarations before enabling any external tools.

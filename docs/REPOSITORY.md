@@ -12,6 +12,7 @@
 | Git and task review | `modes/git/repository.ts`, `modes/git/review.ts`, `modes/git/cli.ts`, `modes/git/checkpoints.ts` | `modes/git/test-git.ts`, `modes/test-telegram.ts` |
 | Feature specifications | `modes/spec/generate.ts`, `modes/spec/specification.ts`, `modes/spec/execute.ts` | `modes/spec/test-specification.ts` |
 | Project memory | `modes/memory/store.ts`, `modes/memory/commands.ts`, `modes/task-store.ts` | `modes/memory/test-memory.ts`, `ai/test-providers.ts` |
+| Coder and reviewer workflow | `modes/team/contract.ts`, `modes/team/delegate.ts`, `modes/team/coordinator.ts`, `modes/team/verify.ts`, `modes/team/cli.ts` | `modes/team/test-team.ts`, `npm.cmd run benchmark:team` |
 | Scheduling, workers and workspace locks | `modes/queue/store.ts`, `modes/queue/worker.ts`, `modes/queue/commands.ts`, `modes/task-store.ts`, `index.ts` | `modes/queue/test-queue.ts`, `modes/test-telegram.ts` |
 | Task recovery | `modes/task-store.ts` | `modes/test-recovery.ts` |
 | Application scaffolding | `modes/project/create.ts`, `modes/project/template.ts` | `modes/project/test-project.ts` |
@@ -29,6 +30,7 @@ At the CLI mode prompt try `/repo Change how repairProject verifies corrections`
 
 ## What leaves the workspace
 
+- [Team tasks](../README.md#verify-a-change-with-a-coder-and-reviewer) share the selected module, goal and development examples after confirmation. The reviewer also sees the proposed replacement. The coordinator keeps acceptance data out of model prompts, compares outputs locally and handles the approved write and rollback history.
 - [Queued tasks](../README.md#schedule-background-agent-tasks) persist goals, workspace identity, model restrictions and progress in the local task database. Jobs run through the existing Agent with the submitting owner's permissions. No provider keys or standing approvals are stored in the queue.
 - [Browser verification](../README.md#verify-a-browser-flow) serves only the listed site snapshot on loopback. Screenshots and reports stay in the task store directory. Private Telegram reviews include the flow, proposed CSS change and diagnostic summaries. No model receives the site.
 - CLI inspection uses no inference. The private Telegram command sends results to Telegram. Project instructions in `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md` and `.github/copilot-instructions.md` are untrusted content. Directory rules are selected for matching paths. They grant no permissions.
