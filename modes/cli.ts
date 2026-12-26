@@ -89,7 +89,7 @@ async function runCLI(store: TaskStore) {
   let profile="";
   let workspace=process.cwd();
   for (;;) {
-    mode = await text({ message: "Choose new, repair, browser, spec, repo, git, memory, chat, agent, planner, /model profiles, /changes ID, /rollback ID, /tasks, /resume ID, /cancel ID or /providers", placeholder: "planner" });
+    mode = await text({ message: "Choose new, repair, browser, spec, repo, git, memory, chat, agent, planner, /model profiles, /changes ID, /rollback ID, /queue, /tasks, /resume ID, /cancel ID or /providers", placeholder: "planner" });
     if (typeof mode !== "string") return;
     profile="";
     if (/^(agent|planner)\s+--/.test(mode.trim())) {
@@ -97,6 +97,12 @@ async function runCLI(store: TaskStore) {
       if (!match) {console.log("Use agent or planner --profile NAME [ABSOLUTE_PATH]");continue;}
       profile=match[2]!;
       mode=match[1]!+(match[3] ? " "+match[3] : "");
+    }
+    if (mode.trim()==="/queue") {
+      const {manage}=await import("./queue/commands.js");
+      console.log(await manage(store,"cli","list"));
+      console.log("Use npx tsx index.ts queue --help to schedule jobs or start a worker.");
+      continue;
     }
     if (mode.trim()==="/budget") {
       const day=new Date().toISOString().slice(0,10);
@@ -131,7 +137,7 @@ async function runCLI(store: TaskStore) {
         } else {
           const root=id ? mode.trim().replace(/^\/?git\s+/,"") :
             await text({message:"Absolute Git repository root",initialValue:process.cwd()});
-          if (typeof root==="string") await inspectGit(root);
+          if (typeof root==="string") await store.queue.exclusive(root,()=>inspectGit(root));
         }
       } catch (error) {
         console.error(error instanceof Error ? redact(error.message) : "Review unavailable.");

@@ -30,6 +30,10 @@ function compare(previous:Observation,current:Observation) {
 }
 
 export async function repairProject(input:string,options:RepairOptions) {
+  return options.store.queue.exclusive(input,()=>runExclusive(input,options));
+}
+
+async function runExclusive(input:string,options:RepairOptions) {
   const {store,owner,signal,approve,notify,offline=false,maxRepairs=3} = options;
   if (!Number.isInteger(maxRepairs) || maxRepairs<1 || maxRepairs>3) throw new Error("Repair limit must be 1 to 3");
   signal.throwIfAborted();

@@ -254,4 +254,25 @@ test("overlapping plan callbacks start once and acknowledge each press once", {t
     assert.equal(store.inspect(owner,item.id).status,"cancelled");
     assert.equal(fs.existsSync(path.join(state,"browser",item.id)),false);
   });
+  await t.test("private queue schedules supported free profiles and rejects cross-chat controls",async()=>{
+    const cmd={...message,text:"/queue add Inspect this project\nworkspace: "+root+"\npriority: 7\nprofile: small\nat: 2099-01-02T10:00Z",
+      entities:[{type:"bot_command" as const,offset:0,length:6}]};
+    await bot.handleUpdate({update_id:42,message:{...cmd,from:{...from,id:88}}});
+    await bot.handleUpdate({update_id:43,message:{...cmd,chat:{id:-1,type:"group",title:"Group"}}});
+    assert.deepEqual(store.queue.list("telegram:88:23"),[]);
+    assert.deepEqual(store.queue.list("telegram:42:-1"),[]);
+    await bot.handleUpdate({update_id:44,message:cmd});
+    assert.match(replies.at(-1) ?? "",/Queued job_/);
+    const job=store.queue.list("telegram:42:23")[0]!;
+    assert.equal(job.priority,7);
+    assert.equal(job.due,Date.UTC(2099,0,2,10));
+    const stop={...cmd,text:"/queue cancel "+job.id};
+    await bot.handleUpdate({update_id:45,message:{...stop,chat:{...chat,id:99}}});
+    assert.equal(replies.at(-1),"Job unavailable");
+    await bot.handleUpdate({update_id:46,message:{...cmd,text:"/queue work"}});
+    await bot.handleUpdate({update_id:47,message:{...cmd,text:"/queue stop"}});
+    assert.equal(store.queue.inspect("telegram:42:23",job.id).job.status,"queued");
+    await bot.handleUpdate({update_id:48,message:stop});
+    assert.equal(store.queue.inspect("telegram:42:23",job.id).job.status,"cancelled");
+  });
 });

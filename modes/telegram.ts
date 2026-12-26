@@ -1,3 +1,5 @@
+import {manage as manageQueue} from "./queue/commands.js";
+import {Worker as QueueWorker} from "./queue/worker.js";
 import { GitRepository } from "./git/repository.js";
 import { reviewActions } from "./git/review.js";
 import type { Approval } from "./agent/agent.js";
@@ -197,6 +199,55 @@ export async function startTelegramBot(store = new TaskStore()): Promise<void> {
   }
 
   const owner = (userId:number,chatId:number) => "telegram:"+userId+":"+chatId;
+  let background:{chat:number;worker:QueueWorker;timer:NodeJS.Timeout}|undefined;
+  const stopQueue=async()=>{
+    if (!background) return;
+    const current=background;
+    clearInterval(current.timer);
+    await current.worker.stop();
+    if (background===current) background=undefined;
+  };
+  bot.command("queue",async ctx=>{
+    if (!isOwner(ctx.from.id) || ctx.chat.type!=="private") return ctx.reply("Use the owner's private chat.");
+    const chat=ctx.chat.id;
+    const user=owner(ctx.from.id,chat);
+    const [line="",...lines]=ctx.message.text.replace(/^\/queue(?:@\w+)?\s*/,"").trim().split(/\r?\n/);
+    const [action="",...args]=line.split(/\s+/);
+    const value=args.join(" ");
+    try {
+      if (action==="work" || action==="stop") {
+        if (background && background.chat!==chat) return ctx.reply("Use the original private chat.");
+        if (action==="stop") {
+          await stopQueue();
+          return ctx.reply("Queue worker stopped. Pending jobs remain queued.");
+        }
+        if (background) return ctx.reply("Queue worker already running.");
+        const worker=new QueueWorker(store,user,{
+          approve:(actions,signal)=>requestActionApproval(bot,chat,actions,actions[0]!.taskId,actions[0]!.workspace,signal),
+          notify:(id,text)=>{void bot.telegram.sendMessage(chat,id+" | "+text).catch(()=>{});},
+        });
+        const poll=()=>{
+          try {worker.poll();}
+          catch {void stopQueue().catch(()=>{});void bot.telegram.sendMessage(chat,"Queue worker stopped. Review local storage.").catch(()=>{});}
+        };
+        background={chat,worker,timer:setInterval(poll,1000).unref()};
+        return ctx.reply("Queue worker running. Use /queue stop to cancel running jobs and stop the worker.");
+      }
+      const fields:Record<string,string>={};
+      for (const field of lines) {
+        const match=/^(workspace|priority|at|profile):\s*(.+)$/.exec(field.trim());
+        if (action!=="add" || !match || Object.hasOwn(fields,match[1]!)) {
+          return ctx.reply("Use /queue add GOAL with workspace: ABSOLUTE_PATH on the next line. Optional lines are priority, at and profile.");
+        }
+        fields[match[1]!]=match[2]!;
+      }
+      const result=await manageQueue(store,user,action || "list",value,fields);
+      const text=result+(action==="add" && !background ? "\nStart processing with /queue work." : "");
+      for (let i=0;i<text.length;i+=3900) await ctx.reply(text.slice(i,i+3900));
+    } catch (error) {
+      return ctx.reply(redact(error instanceof Error ? error.message : "Queue unavailable").slice(0,500));
+    }
+  });
   bot.command(["git","changes","rollback"],async ctx=>{
     if (!isOwner(ctx.from.id) || ctx.chat.type!=="private") return ctx.reply("Use the owner's private chat.");
     const input=ctx.message.text.replace(/^\/\w+(?:@\w+)?\s*/,"").trim();
@@ -316,7 +367,7 @@ export async function startTelegramBot(store = new TaskStore()): Promise<void> {
         "/help - Show commands\n" +
         "/ping - Check the bot\n" +
         "/id - Show your Telegram user ID\n" +
-        "/new node-ts NAME PATH - Create and verify an HTTP project\n/repair PATH - Check and repair a trusted TypeScript project\n/browser PATH - Check a static site from private chat\n/memory - Manage workspace notes in private chat\n/git - Review Git status and diffs\n/changes ID - Review KYRO file changes\n/rollback ID PATH - Review a reverse diff\n/repo - Inspect repository in private chat\n/spec <goal> - Review a feature specification in private chat\n/revise ID feedback - Revise a draft\n/replan ID feedback - Replan after a failed check\n/plan <goal> - Generate and run a plan. Optional next line in private chat: profile: NAME\n/cancel <plan ID> - Stop a plan\n/tasks - Saved tasks\n/task <plan ID> - Review task\n/resume <plan ID> - Resume paused or interrupted work\n/model help - Model settings\n/providers - Provider health",
+        "/new node-ts NAME PATH - Create and verify an HTTP project\n/repair PATH - Check and repair a trusted TypeScript project\n/browser PATH - Check a static site from private chat\n/memory - Manage workspace notes in private chat\n/git - Review Git status and diffs\n/changes ID - Review KYRO file changes\n/rollback ID PATH - Review a reverse diff\n/repo - Inspect repository in private chat\n/spec <goal> - Review a feature specification in private chat\n/revise ID feedback - Revise a draft\n/replan ID feedback - Replan after a failed check\n/plan <goal> - Generate and run a plan. Optional next line in private chat: profile: NAME\n/cancel <plan ID> - Stop a plan\n/queue - Private Agent queue, add, work, show, pause, resume, cancel or stop\n/tasks - Saved tasks\n/task <plan ID> - Review task\n/resume <plan ID> - Resume paused or interrupted work\n/model help - Model settings\n/providers - Provider health",
     );
   });
 
@@ -327,7 +378,7 @@ export async function startTelegramBot(store = new TaskStore()): Promise<void> {
         "/help - Show commands\n" +
         "/ping - Check the bot\n" +
         "/id - Show your Telegram user ID\n" +
-        "/new node-ts NAME PATH - Create and verify an HTTP project\n/repair PATH - Check and repair a trusted TypeScript project\n/browser PATH - Check a static site from private chat\n/git - Review Git status and diffs\n/changes ID - Review KYRO file changes\n/rollback ID PATH - Review a reverse diff\n/repo - Inspect repository in private chat\n/spec <goal> - Review a feature specification in private chat\n/revise ID feedback - Revise a draft\n/replan ID feedback - Replan after a failed check\n/plan <goal> - Generate and run a plan. Optional next line in private chat: profile: NAME\n/cancel <plan ID> - Stop a plan\n/tasks - Saved tasks\n/task <plan ID> - Review task\n/resume <plan ID> - Resume paused or interrupted work\n/model help - Model settings\n/providers - Provider health",
+        "/new node-ts NAME PATH - Create and verify an HTTP project\n/repair PATH - Check and repair a trusted TypeScript project\n/browser PATH - Check a static site from private chat\n/git - Review Git status and diffs\n/changes ID - Review KYRO file changes\n/rollback ID PATH - Review a reverse diff\n/repo - Inspect repository in private chat\n/spec <goal> - Review a feature specification in private chat\n/revise ID feedback - Revise a draft\n/replan ID feedback - Replan after a failed check\n/plan <goal> - Generate and run a plan. Optional next line in private chat: profile: NAME\n/cancel <plan ID> - Stop a plan\n/queue - Private Agent queue, add, work, show, pause, resume, cancel or stop\n/tasks - Saved tasks\n/task <plan ID> - Review task\n/resume <plan ID> - Resume paused or interrupted work\n/model help - Model settings\n/providers - Provider health",
     );
   });
 
@@ -598,9 +649,11 @@ export async function startTelegramBot(store = new TaskStore()): Promise<void> {
     console.error("Telegram bot error");
   });
 
+  const shutdown=(signal:string)=>{
+    void stopQueue().catch(()=>console.error("Queue shutdown failed")).finally(()=>bot.stop(signal));
+  };
+  process.once("SIGINT",()=>shutdown("SIGINT"));
+  process.once("SIGTERM",()=>shutdown("SIGTERM"));
   await bot.launch();
   console.log("KYRO Telegram bot is running.");
-
-  process.once("SIGINT", () => bot.stop("SIGINT"));
-  process.once("SIGTERM", () => bot.stop("SIGTERM"));
 }

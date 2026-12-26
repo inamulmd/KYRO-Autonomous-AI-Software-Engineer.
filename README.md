@@ -6,6 +6,7 @@ A local TypeScript AI coding assistant with CLI and Telegram interfaces. It supp
 
 ## Features
 
+- **Background jobs** schedule Agent tasks, run up to two independent workspaces concurrently and lock conflicting directories. See [the queue guide](#schedule-background-agent-tasks).
 - **Task recovery** saves Agent and Planner progress locally and lets you review interrupted tasks before resuming.
 - **CLI modes:** new project, repair, browser verification, specification, repository inspection, Git review, memory, chat, agent, and planner.
 - **Planner:** generates a multi-step plan from a natural-language goal and tracks step dependencies and status.
@@ -97,6 +98,7 @@ Available commands:
 - `/help` — show available commands.
 - `/ping` — check that the bot is online.
 - `/id` — show your numeric Telegram user ID.
+- `/queue` lists your private queue. Use `/queue add GOAL` with a workspace line and `/queue work` to start processing.
 - `/browser ABSOLUTE_PATH` checks a trusted static site on the bot host in the owner's private chat.
 - `/memory help` explains private project notes and workspace selection.
 - `/repo map` shows the repository structure in the owner's private chat. Add `workspace: ABSOLUTE_PATH` on the next line.
@@ -114,6 +116,54 @@ Example:
 Use `/cancel <plan ID>` to stop a pending or running plan. Plan and action approvals expire after five minutes. Use a private chat. Telegram receives the action details, including file contents for review. Large proposals are attached as text documents. Use the local CLI for private work.
 
 The bot first displays the proposed plan. Approving the plan starts execution; individual staged actions are shown with **Approve actions** and **Reject actions** buttons. Keep the terminal running while using the bot. The Agent and shell commands run on the machine hosting the Node.js process, not inside Telegram.
+
+## Schedule background Agent tasks
+
+Use the queue for individual Agent goals in trusted, existing directories. Configure a free model with tool support first. The submitter and worker need access to the same KYRO database and compatible routing settings. Choose independent directories or Git worktrees for parallel work.
+
+From a PowerShell terminal in KYRO, submit work and start a worker.
+
+```powershell
+npx.cmd tsx index.ts queue add "Read README.md and summarize setup" --workspace "E:\Projects\Store" --priority 8
+npx.cmd tsx index.ts queue add "Inspect package.json" --workspace "E:\Projects\API"
+npx.cmd tsx index.ts queue work
+```
+
+Leave that terminal open for approvals. In a second terminal, replace `JOB_ID` with the printed `job_...` ID.
+
+```powershell
+npx.cmd tsx index.ts queue list
+npx.cmd tsx index.ts queue show JOB_ID
+npx.cmd tsx index.ts queue pause JOB_ID
+npx.cmd tsx index.ts queue resume JOB_ID
+npx.cmd tsx index.ts queue cancel JOB_ID
+```
+
+- **Schedule and priority.** Add `--at 2027-01-02T10:30:00Z` for a UTC start time or omit it to make a job eligible immediately. Priorities run from 0 through 9, with 9 first and a default of 5. Ties use the earliest scheduled time and then insertion order. Blocked jobs stay in the queue while other eligible work runs.
+- **Limits.** Each shared task database supports 100 waiting jobs and two concurrent background jobs. Each job uses the normal Agent limits, including a 15-minute deadline, 40 model turns and 80 tool calls. Provider limits still apply. Add `--profile NAME` to narrow the free model pool. The worker checks the original workspace identity, model and provider permissions and the current configuration before execution.
+- **Approvals.** Every file or shell action still requires review. CLI reviews appear one at a time on the worker terminal. A noninteractive worker rejects actions requiring approval. Use `queue work --drain` to process currently available work and exit when idle. Normal `queue work` keeps checking for new jobs. Ctrl+C cancels active jobs on that worker and leaves unclaimed jobs queued.
+- **Pause and cancellation.** A queued job can pause immediately. A running job pauses at a checkpoint between operations. An in-flight request or command may finish first. A paused active job keeps its lock and slot. Its deadline and approval timer keep running. Cancellation stops new actions and requests interruption of work in progress. Review any already applied changes.
+- **Evidence.** Use `queue show JOB_ID` for recent events and the linked `plan_...` task ID. In KYRO's interactive CLI, `/queue` lists jobs and `/task PLAN_ID` shows the task. Use `/changes PLAN_ID` and `/rollback PLAN_ID` for eligible file operations.
+
+### Queue from Telegram
+
+Use the configured owner's private chat. The goal must fit on the first line. The workspace line is required. Priority, schedule and free profile lines are optional.
+
+```text
+/queue add Read README.md and summarize setup
+workspace: E:\Projects\Store
+priority: 8
+```
+
+Send `/queue work` to start this chat's worker. Use `/queue list`, `/queue show JOB_ID`, `/queue pause JOB_ID`, `/queue resume JOB_ID` or `/queue cancel JOB_ID`. Use `/queue stop` to cancel active jobs and stop polling. Restart the worker after restarting the bot. Telegram and CLI queues have separate owners and share the same machine-wide limits when using the same database. Telegram receives reviews and progress messages.
+
+### Workspace locks and interruptions
+
+Workers sharing `~/.kyro/tasks.sqlite` lock canonical paths. Concurrent jobs cannot claim the same directory, its parent or a subdirectory. Foreground Agent and Planner execution, project creation, repair, browser verification, CLI Git review and rollback also check these locks. Locks coordinate KYRO processes using that database. They cannot prevent a person, an external editor or a shell command from touching other paths.
+
+If a worker exits unexpectedly, a claimed job becomes `needs_review` and keeps its lock. Inspect the linked task, changed files and any surviving subprocesses first. When safe, use `queue cancel JOB_ID` to release the lock. A worker never automatically replays interrupted actions. Check whether the linked task is eligible for manual recovery before scheduling any remaining work. Pending jobs persist until a worker starts again.
+
+Keep goals free of secrets. Shell history, process arguments, SQLite records and Telegram messages can retain them. The worker runs under your local user account. The queue provides coordination and approval checks, with no OS sandbox.
 
 ## Verify a browser flow
 

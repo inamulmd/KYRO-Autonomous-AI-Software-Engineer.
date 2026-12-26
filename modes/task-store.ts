@@ -1,3 +1,4 @@
+import {JobQueue} from "./queue/store.js";
 import { DailySpend, usd } from "../ai/task-routing.js";
 import { capture, ChangeReview, initializeCheckpoints } from "./git/checkpoints.js";
 import { specificationSchema, stepsFor, trace } from "./spec/specification.js";
@@ -42,6 +43,7 @@ const snapshot = z.object({
   cooldowns: z.object({providers:deadlines,models:deadlines}),
   active: z.string(), history: z.array(event), providers: z.array(z.string()),
   requestLimit: count, tokenLimit: count,
+  permittedModels:z.array(z.object({id:z.string(),provider:z.string()})).optional(),
   policy:z.object({name:z.string(),paid:z.boolean(),models:z.array(z.object({id:z.string(),provider:z.string()}))}).optional(),
   costMicros:count.default(0), missingUsage:count.default(0),
 });
@@ -83,6 +85,7 @@ export class TaskStore {
   private readonly db: DatabaseSync;
   readonly memory: ProjectMemory;
   readonly spending: DailySpend;
+  readonly queue: JobQueue;
 
   constructor(readonly directory = path.join(homedir(), ".kyro")) {
     mkdirSync(directory, {recursive:true, mode:0o700});
@@ -96,6 +99,7 @@ export class TaskStore {
       ) STRICT;
       CREATE INDEX IF NOT EXISTS tasks_by_owner ON tasks(owner,updated DESC);
     `);
+    this.queue=new JobQueue(this.db);
     this.spending=new DailySpend(this.db);
     initializeCheckpoints(this.db);
     this.memory=new ProjectMemory(this.db);
@@ -145,7 +149,7 @@ export class TaskStore {
     if (!["completed","failed","cancelled","timed_out"].includes(status)) {
       throw new Error("Wait for the task to finish or resolve its interruption first.");
     }
-    return new ChangeReview(this.db,owner,data);
+    return new ChangeReview(this.db,owner,data,this.queue);
   }
 
   recover(owner: string, id: string): Recovery {
@@ -200,7 +204,7 @@ export class TaskStore {
         ...(kind!=="plan" && {tools:actions.filter(a=>["running","executed","failed"].includes(a.status)).length}),
         readOnly:!!task.options.readOnly, localLocked:routing.localLocked, providers,
         cooldowns:routing.cooldowns(),
-        policy:routing.policy,costMicros:routing.costMicros,missingUsage:routing.missingUsage,
+        permittedModels:routing.permittedModels,policy:routing.policy,costMicros:routing.costMicros,missingUsage:routing.missingUsage,
         requests:routing.requests, tokens:routing.reportedTokens, active:routing.active, history:routing.history,
         requestLimit:routing.requestLimit, tokenLimit:routing.tokenLimit,
       }), (_key,value)=> typeof value==="string" ? redact(value) : value);

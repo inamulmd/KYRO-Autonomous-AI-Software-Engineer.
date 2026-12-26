@@ -133,6 +133,11 @@ export class Planner {
     workspacePath = process.cwd(),
     options: RunOptions = {},
   ): Promise<Plan> {
+    const run=()=>this.runExclusive(planId,approvalHandler,workspacePath,options);
+    return this.store ? this.store.queue.exclusive(workspacePath,run,options.queueLease) : run();
+  }
+
+  private async runExclusive(planId:string,approvalHandler:Approval|undefined,workspacePath:string,options:RunOptions) {
     const plan = this.manager.getPlan(planId);
     if (!plan) throw new Error("Plan not found");
     const { executePlannerStep, approveCLI } = await import("./agent-step-executor.js");

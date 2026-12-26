@@ -1,6 +1,6 @@
 # KYRO engineering progress
 
-The latest milestone is [Phase 10](#phase-10--intelligent-model-gateway). Phases 1B and 1C were pushed together as [1ba7296](https://github.com/inamulmd/KYRO-Autonomous-AI-Software-Engineer./commit/1ba72961e7d9b8c904ed9861c11d9af27acb1974). The GitHub main branch hash matched the local commit.
+The latest milestone is [Phase 11](#phase-11--background-and-parallel-execution). Phases 1B and 1C were pushed together as [1ba7296](https://github.com/inamulmd/KYRO-Autonomous-AI-Software-Engineer./commit/1ba72961e7d9b8c904ed9861c11d9af27acb1974). The GitHub main branch hash matched the local commit.
 
 ## Milestone and objective
 
@@ -622,6 +622,60 @@ The first Windows replay completed its assertions but cleanup tried to remove an
 
 Budget estimates rely on configured rates, model limits and provider reports. A provider can bill differently. Keep provider-side controls in place. A final response can exceed a reported-token threshold. Missing usage can consume an entire reservation. The daily ledger applies to processes using the same local database. Adaptive scores are heuristics and do not establish a production quality ranking. Only registered adapters are supported.
 
-Estimated manual implementation and review effort is four to six developer days. Phase 10 is local. Suggested commit is `feat: route KYRO tasks through scoped model profiles with spending limits`.
+Estimated manual implementation and review effort is four to six developer days. Phase 10 was pushed to [KYRO main at ffe37a9](https://github.com/inamulmd/KYRO-Autonomous-AI-Software-Engineer./commit/ffe37a9f654c18d868c1feaf0795a45c75bcd8f0). The published branch matched the local commit.
 
 Phase 11 covers background and parallel execution. Start with an atomic SQLite queue claim and workspace lock, then test independent directories and conflicting parent and child workspaces.
+
+## Phase 11 - Background and parallel execution
+
+Verified locally on Windows, 26 December 2026. The objective was to run independent jobs concurrently and prevent a third job from overwriting either workspace.
+
+### Problem and product value
+
+KYRO could resume interrupted work but lacked a durable waiting list and coordination across processes. A provider concurrency limit cannot prevent two independent plans from editing the same directory. Developers can now enqueue a goal, schedule a UTC start time, set a priority and review each task while a second independent job progresses.
+
+### Architecture and implementation
+
+1. Store a job, canonical workspace, directory fingerprint, priority, earliest start time, free model restrictions and first event in SQLite. Each interface owns its jobs. Capture permitted model and provider pairs, request and token limits, and switching policy at submission. Recheck permissions at dispatch.
+2. Claim the highest-priority due job that fits under the two-job database limit and has no conflicting directory. Use a short `BEGIN IMMEDIATE` transaction for selection and lock insertion. Release the database transaction before awaiting network, tool or human work. Keep the workspace lock through review, execution and verification. Foreground operations use the same lock table.
+3. Run a single-step plan through the existing Agent. Record its task ID and progress events. Keep file and shell approvals mandatory. Serialize CLI review prompts and use the existing private Telegram callbacks. Recheck pause, cancellation and directory identity at execution boundaries. Stop active work on a worker shutdown and preserve queued jobs.
+4. A worker that disappears leaves a claimed job in `needs_review` with its workspace reserved. The owner must inspect any effects before cancelling that job to unlock. Existing task recovery rules govern the linked plan. No automatic replay occurs.
+
+The implementation reuses Node SQLite, Commander, the Agent, the model gateway and existing approval handlers. A single-machine queue avoids another server dependency. Workers poll while explicitly running. The default limits are 100 waiting jobs and two active background jobs per task database. Foreground tasks share workspace exclusion but do not consume background slots.
+
+### Files changed
+
+| Paths | Responsibility |
+|---|---|
+| `modes/queue/store.ts` | Queue schema, transactions, ordering, state transitions, events, locks and dead worker detection |
+| `modes/queue/worker.ts` | Submission policy, concurrent dispatch, task linkage, checkpoints and shutdown |
+| `modes/queue/commands.ts`, `index.ts`, `modes/cli.ts` | CLI scheduling, controls, interactive approval serialization and worker lifecycle |
+| `modes/telegram.ts` | Owner-only private queue commands, reviews, progress and worker lifecycle |
+| `ai/model-gateway.ts`, `modes/agent/agent.ts` | Restricted model set, provider and tool checkpoints and restoration |
+| `modes/task-store.ts`, `modes/planner/planner.ts` | Shared queue connection, task persistence and workspace lock ownership |
+| `modes/project/create.ts`, `modes/repair/repair.ts`, `modes/browser/verify.ts`, `modes/git/checkpoints.ts` | Lock foreground creation, repair, browser checks and rollback |
+| `modes/queue/test-queue.ts`, `modes/test-telegram.ts`, `package.json` | Concurrent jobs, process interruption, CLI integration, Telegram controls and default test registration |
+| `README.md`, `docs/REPOSITORY.md`, `docs/PROGRESS.md` | Worker instructions, implementation guide and milestone evidence |
+
+### Verification and acceptance
+
+`node --import tsx index.ts queue --help` displayed the queue options. The initial CLI subprocess fixture supplied an extra program name in Node evaluation mode. Removing it let Commander receive the same arguments as the normal CLI. `npm.cmd run typecheck` passed. `npm.cmd test` passed 152 tests and `npm.cmd run test:browser` passed three Chromium integration tests. Both suites had zero failures, skips or cancellations.
+
+| Criterion | Status | Evidence |
+|---|---|---|
+| Execute independent tasks concurrently | PASS | Two Agent tasks reached separate pending approvals before either review was released. Both wrote and verified their own `ready.txt` files. |
+| Block conflicting work | PASS | A nested job waited while its parent ran. Another foreground Planner targeting that subtree was refused. The child ran after release. A separate test also held the child first and blocked the parent. |
+| Persist jobs, schedule and prioritize | PASS | A second connection and a separate worker process saw previously submitted jobs. Tests checked priority, UTC eligibility, the two-worker limit and scheduling around conflicts. |
+| Monitor, pause, resume and cancel | PASS | Events linked the job to the persisted plan. Pausing during inference prevented approval until resume. Cancelling during approval prevented a write and released the lock. |
+| Recover safely from worker loss | PASS | A real subprocess exited with an active claim. The next process retained the lock, rejected automatic resume and allowed the waiting child only after explicit cancellation. |
+| Preserve workspace and provider restrictions | PASS | Replaced directories, unavailable model pairs and wider fallback settings prevented inference. Private Telegram fixtures rejected group and cross-chat controls. |
+| CLI integration | PASS | Two separate CLI subprocesses submitted and drained a job in an isolated home. Real SDK serialization with mocked responses led to a file read and verified task record. |
+| Live provider and Telegram delivery, non-Windows systems | NOT TESTED | Local Windows testing with simulated providers and Telegram transport. |
+
+### Remaining risks, effort and next step
+
+Workers require a running terminal or bot. Running jobs pause cooperatively and keep their deadline, slot and lock. Locks coordinate KYRO processes sharing one local database. They cannot constrain independent editors, another database or external effects of shell commands. A reused process ID may delay crash detection. Inspect surviving child processes after a crash. Keep plaintext goals and events private.
+
+Estimated manual engineering and review effort is four to six developer days. Phase 11 is local. Suggested commit is `feat: schedule background KYRO jobs with shared workspace locks`.
+
+Phase 12 covers multi-agent engineering. Begin by measuring a repeatable single-Agent workflow for quality, elapsed time, estimated inference cost and failures before evaluating specialist roles.

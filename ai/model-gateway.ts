@@ -49,6 +49,7 @@ export class RoutingSession {
   readonly history: RouteEvent[] = [];
   checkpoint?: PauseRecord;
   onPaused?: (paused:boolean) => void;
+  beforeAttempt?:(signal:AbortSignal)=>Promise<void>;
   private root?: string;
   private identity?: string;
   localLocked = false;
@@ -67,6 +68,7 @@ export class RoutingSession {
 
   onChange?: () => void;
   permittedProviders?: readonly string[];
+  permittedModels?:Policy["models"];
   requestLimit: number;
   tokenLimit: number;
   requests = 0;
@@ -124,6 +126,7 @@ export class RoutingSession {
   permits(m:Model) {
     if (this.permittedProviders && !this.permittedProviders.includes(m.provider)) return false;
     if (this.localLocked && m.provider!=="ollama") return false;
+    if (this.permittedModels && !this.permittedModels.some(t=>t.id===m.id && t.provider===m.provider)) return false;
     if (this.policy && !this.policy.models.some(t=>t.id===m.id && t.provider===m.provider)) return false;
     if (!this.billing) return isFree(m);
     return this.billing.epoch===this.gateway.billingEpoch && priced(m) &&
@@ -396,6 +399,7 @@ export class ModelGateway {
       if (session.reportedTokens >= Math.min(session.tokenLimit, this.config.maxReportedTokens)) throw new Error("Reported token budget exhausted");
     };
     for (;;) {
+      if (session.beforeAttempt) await session.beforeAttempt(req.signal);
       req.signal.throwIfAborted();
       checkBudget();
       const workspace = session.workspace;
@@ -501,7 +505,7 @@ export class ModelGateway {
             this.providers.set(model.provider,Math.max(this.providers.get(model.provider) ?? 0,h.cooldownUntil));
           }
           session.onChange?.();
-          if (!session.policy && this.discoverOnFailure && !this.discovered && !this.manual && model.provider === "openrouter" &&
+          if (!session.policy && !session.permittedModels && this.discoverOnFailure && !this.discovered && !this.manual && model.provider === "openrouter" &&
               this.config.models.length === 1 && (this.providers.get(model.provider) ?? 0) <= this.now() &&
               ["rate-limit","overload","timeout","unsupported","unavailable","context"].includes(reason)) {
             this.discovered = true;

@@ -20,6 +20,10 @@ export interface ProjectOptions {
 // The only executable operations are the fixed functions below. The approval display
 // and journal describe them, and neither is parsed as a shell command.
 export async function createProject(request:ProjectRequest, options:ProjectOptions) {
+  return options.store.queue.exclusive(request.destination,()=>runExclusive(request,options));
+}
+
+async function runExclusive(request:ProjectRequest, options:ProjectOptions) {
   const {store,owner,signal,approve,offline=false,notify} = options;
   const {name} = request;
   signal.throwIfAborted();

@@ -40,6 +40,8 @@ export interface RunOptions {
   approvalMs?: number;
   shellMs?: number;
   readOnly?: boolean;
+  queueLease?:string;
+  checkpoint?:(signal:AbortSignal)=>Promise<void>;
 }
 
 // Accept only a complete provider turn. No implementation is installed on SDK tools.
@@ -147,6 +149,8 @@ export class TaskRun {
     session.tokenLimit = Math.min(session.tokenLimit,saved.tokenLimit);
     session.localLocked ||= saved.localLocked;
     session.permittedProviders = saved.providers.filter(id=>session.permittedProviders?.includes(id) ?? true);
+    if (saved.permittedModels) session.permittedModels=saved.permittedModels.filter(m=>
+      !session.permittedModels || session.permittedModels.some(t=>t.id===m.id && t.provider===m.provider));
     session.restoreCooldowns(saved.cooldowns);
     session.active = saved.active;
     session.history.push(...saved.history.map(e=>({...e}) as typeof session.history[number]));
@@ -196,6 +200,7 @@ export class TaskRun {
       const select=this.approve.selectFiles;
       const independent=select && pending.length>1 && pending.every(fileAction) &&
         new Set(pending.map(a=>a.path.toLowerCase())).size===pending.length;
+      if (options.checkpoint) await options.checkpoint(signal);
       const accepted=await limited(signal,options.approvalMs ?? 300_000,"Approval",async current=>{
         if (independent) return select([...pending],current);
         return await this.approve([...pending],current)===true ? pending.map(a=>a.id) : [];
@@ -210,6 +215,7 @@ export class TaskRun {
       for (const [i, action] of pending.entries()) {
         if (!ids.has(action.id)) continue;
         signal.throwIfAborted();
+        if (options.checkpoint) await options.checkpoint(signal);
         this.effects.add(keys[i]!);
         await this.executor.executeApproved(action.id,signal,options.shellMs ?? 30_000);
       }
@@ -265,6 +271,7 @@ export class TaskRun {
     try {
       while (++this.turns <= (options.maxTurns ?? 40)) {
         this.onChange?.();
+        if (options.checkpoint) await options.checkpoint(signal);
         const turn = options.infer
           ? await limited(signal, options.providerMs ?? 60_000, "Provider",
               current => options.infer!(messages, tools, current))
@@ -324,6 +331,7 @@ export class TaskRun {
         const outputs: string[] = [];
         for (const invoke of prepared) {
           signal.throwIfAborted();
+          if (options.checkpoint) await options.checkpoint(signal);
           outputs.push(await invoke());
         }
         const records = turn.calls.map(call => {

@@ -1,3 +1,4 @@
+import type {JobQueue} from "../queue/store.js";
 import type {DatabaseSync} from "node:sqlite";
 import fs from "node:fs";
 import path from "node:path";
@@ -43,7 +44,7 @@ interface Point {
 export class ChangeReview {
   private readonly points=new Map<string,Point>();
   private readonly reader:ToolExecutor;
-  constructor(private readonly db:DatabaseSync,private readonly owner:string,private readonly data:SavedTask) {
+  constructor(private readonly db:DatabaseSync,private readonly owner:string,private readonly data:SavedTask,private readonly queue:JobQueue) {
     this.reader=new ToolExecutor(new ActionTracker(),defaultAgentConfig(data.workspace));
     const rows=db.prepare("SELECT * FROM file_checkpoints WHERE owner=? AND task=?").all(owner,data.id);
     for (const action of data.actions) {
@@ -105,6 +106,10 @@ export class ChangeReview {
   }
 
   async rollback(files:readonly string[],approve:(preview:string)=>Promise<boolean>,signal:AbortSignal) {
+    return this.queue.exclusive(this.data.workspace,()=>this.applyRollback(files,approve,signal));
+  }
+
+  private async applyRollback(files:readonly string[],approve:(preview:string)=>Promise<boolean>,signal:AbortSignal) {
     const selected=[...new Set(files)];
     if (!selected.length) throw new Error("Select at least one file.");
     const tracker=new ActionTracker(this.data.id,this.data.workspace);

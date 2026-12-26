@@ -39,6 +39,10 @@ export function proposeWidthFix(site:Site,reports:Observation[]) {
 }
 
 export async function verifyBrowser(workspace:string,options:ProjectOptions) {
+  return options.store.queue.exclusive(workspace,()=>runExclusive(workspace,options));
+}
+
+async function runExclusive(workspace:string,options:ProjectOptions) {
   options.signal.throwIfAborted();
   const site=buildSite(workspace);
   const id="browser_"+randomUUID();
