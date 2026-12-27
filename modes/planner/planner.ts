@@ -11,6 +11,7 @@ import type { Approval, RunOptions } from "../agent/agent.js";
 import path from "node:path";
 
 export class Planner {
+  onStep?: (number:number,total:number,description:string)=>void;
   private readonly sessions = new Map<string, RoutingSession>();
   private manager = new PlanManager();
   private readonly recoveries = new Map<string, Recovery>();
@@ -181,6 +182,7 @@ export class Planner {
       try {
         task.stepNumber = completed.length + 1;
         task.tracker.stepId = step.id;
+        this.onStep?.(task.stepNumber,task.totalSteps,step.description);
         const pending=plan.steps.filter(s=>s.status==="pending");
         const result = plan.specification && executeSpec
           ? await executeSpec(plan.specification,step,task,completed,pending)

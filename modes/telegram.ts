@@ -1,7 +1,10 @@
+import { taskView, telegramOwner as owner } from "./task-view.js";
+import { TaskPause } from "./task-pause.js";
+import { directoryChain } from "./project/destination.js";
 import {manage as manageQueue} from "./queue/commands.js";
 import {Worker as QueueWorker} from "./queue/worker.js";
 import { GitRepository } from "./git/repository.js";
-import { reviewActions } from "./git/review.js";
+import { cleanDisplay, reviewActions } from "./git/review.js";
 import type { Approval } from "./agent/agent.js";
 import { review, trace } from "./spec/specification.js";
 import { memoryCommand } from "./memory/commands.js";
@@ -34,17 +37,14 @@ interface ActivePlan {
   expires: number;
   controller: AbortController;
   running: boolean;
+  pause: TaskPause;
+  messageId?: number;
+  directoryId?: string;
+  direct?: boolean;
+  privateChat:boolean;
   routing: RoutingSession;
   resume?: () => void;
 }
-
-const activePlans = new Map<string, ActivePlan>();
-
-const pendingApprovals = new Map<string, {
-  chatId: number;
-  expires: number;
-  decide: (approved: boolean) => void;
-}>();
 
 function isOwner(userId?: number): boolean {
   return Boolean(
@@ -52,51 +52,6 @@ function isOwner(userId?: number): boolean {
     userId !== undefined &&
     String(userId) === env.telegramAllowedUserId,
   );
-}
-
-function requestActionApproval(
-  bot: Telegraf,
-  chatId: number,
-  actions: ActionLog[],
-  planId: string,
-  workspace: string,
-  signal: AbortSignal,
-): Promise<boolean> {
-  const prompt = `Plan ${planId}\nWorkspace ${workspace}\nApprove changes?\n${reviewActions(actions)}`;
-  return requestReview(bot,chatId,planId,prompt,signal);
-}
-
-function requestReview(bot:Telegraf,chatId:number,planId:string,prompt:string,signal:AbortSignal):Promise<boolean> {
-  const id=randomUUID();
-  const expires=Date.now()+approvalMs;
-  if (signal.aborted || redact(prompt) !== prompt) return Promise.resolve(false);
-
-  return new Promise(resolve => {
-    const cancel = () => decide(false);
-    const decide = (approved: boolean) => {
-      pendingApprovals.delete(id);
-      clearTimeout(timer);
-      signal.removeEventListener("abort", cancel);
-      resolve(approved && Date.now() < expires && !signal.aborted);
-    };
-    const timer = setTimeout(() => {
-      cancel();
-      void bot.telegram.sendMessage(chatId, "Approval expired.").catch(() => {});
-    }, approvalMs);
-    signal.addEventListener("abort", cancel, { once: true });
-    pendingApprovals.set(id, { chatId, expires, decide });
-    const buttons = Markup.inlineKeyboard([[
-      Markup.button.callback("Approve actions", "action:approve:" + id),
-      Markup.button.callback("Reject actions", "action:reject:" + id),
-    ]]);
-    // Keep the entire change reviewable when it exceeds the text limit.
-    const delivery = prompt.length <= 4000
-      ? bot.telegram.sendMessage(chatId, prompt, buttons)
-      : bot.telegram.sendDocument(chatId, {
-          source: Buffer.from(prompt), filename: "kyro-approval.txt",
-        }, { caption: "Review all proposed changes for " + planId, ...buttons });
-    void delivery.catch(cancel);
-  });
 }
 
 export async function startTelegramBot(store = new TaskStore()): Promise<void> {
@@ -110,12 +65,68 @@ export async function startTelegramBot(store = new TaskStore()): Promise<void> {
 
   const bot = new Telegraf(token);
 
+  const activePlans = new Map<string, ActivePlan>();
+
+  const pendingApprovals = new Map<string, {
+    chatId: number;
+    expires: number;
+    messageId: Promise<number>;
+    decide: (approved: boolean) => void;
+  }>();
+
+  function requestActionApproval(
+    chatId: number,
+    actions: ActionLog[],
+    planId: string,
+    workspace: string,
+    signal: AbortSignal,
+  ): Promise<boolean> {
+    const prompt = `Plan ${planId}\nWorkspace ${workspace}\nApprove changes?\n${reviewActions(actions)}`;
+    return requestReview(chatId,planId,prompt,signal);
+  }
+
+  function requestReview(chatId:number,planId:string,prompt:string,signal:AbortSignal):Promise<boolean> {
+    const id=randomUUID();
+    const expires=Date.now()+approvalMs;
+    if (signal.aborted || redact(prompt) !== prompt) return Promise.resolve(false);
+
+    return new Promise(resolve => {
+      const cancel = () => decide(false);
+      const decide = (approved: boolean) => {
+        pendingApprovals.delete(id);
+        clearTimeout(timer);
+        signal.removeEventListener("abort", cancel);
+        resolve(approved && Date.now() < expires && !signal.aborted);
+      };
+      const timer = setTimeout(() => {
+        cancel();
+        void bot.telegram.sendMessage(chatId, "Approval expired.").catch(() => {});
+      }, approvalMs);
+      signal.addEventListener("abort", cancel, { once: true });
+      const buttons = Markup.inlineKeyboard([[
+        Markup.button.callback("Approve actions", "action:approve:" + id),
+        Markup.button.callback("Reject actions", "action:reject:" + id),
+      ]]);
+      // Keep the entire change reviewable when it exceeds the text limit.
+      const delivery = prompt.length <= 4000
+        ? bot.telegram.sendMessage(chatId, prompt, buttons)
+        : bot.telegram.sendDocument(chatId, {
+            source: Buffer.from(prompt), filename: "kyro-approval.txt",
+          }, { caption: "Review all proposed changes for " + planId, ...buttons });
+      const messageId=delivery.then(message=>message.message_id,()=>{cancel();return -1;});
+      pendingApprovals.set(id,{chatId,expires,decide,messageId});
+    });
+  }
+
   function launchPlan(planId:string, entry:ActivePlan, recovering:boolean) {
     // Run execution without blocking Telegram's callback handler.
     void (async () => {
       try {
         entry.controller.signal.throwIfAborted();
-        if (!recovering) fs.mkdirSync(entry.workspacePath, { recursive: true });
+        if (entry.directoryId!==undefined && directoryChain(entry.workspacePath)!==entry.directoryId) {
+          throw new Error("Selected workspace changed. Review a new task.");
+        }
+        if (!recovering && entry.directoryId===undefined) fs.mkdirSync(entry.workspacePath, { recursive: true });
         entry.routing.hooks.pause = (error, signal) => new Promise(resolve => {
           const finish = (value: boolean) => {
             delete entry.resume;
@@ -128,13 +139,13 @@ export async function startTelegramBot(store = new TaskStore()): Promise<void> {
           void bot.telegram.sendMessage(entry.chatId,
             error.message + "\nUse /resume " + planId + " or /cancel " + planId).catch(cancel);
         });
-        const approve:Approval=(actions,signal)=>requestActionApproval(bot,entry.chatId,actions,planId,entry.workspacePath,signal);
+        const approve:Approval=(actions,signal)=>requestActionApproval(entry.chatId,actions,planId,entry.workspacePath,signal);
         approve.selectFiles=async (actions,signal)=>{
           const chosen:string[]=[];
           await bot.telegram.sendMessage(entry.chatId,"Review each file. Approving only some applies those files and stops the task.");
           for (const [i,action] of actions.entries()) {
             signal.throwIfAborted();
-            if (await requestReview(bot,entry.chatId,planId,
+            if (await requestReview(entry.chatId,planId,
               "Plan "+planId+" in "+entry.workspacePath+"\nFile "+(i+1)+" of "+actions.length+"\n"+reviewActions([action]),signal)) {
               chosen.push(action.id);
             }
@@ -144,10 +155,19 @@ export async function startTelegramBot(store = new TaskStore()): Promise<void> {
         const completedPlan = await entry.planner.runPlan(
           planId,approve,
           entry.workspacePath,
-          { signal: entry.controller.signal, routing: entry.routing },
+          { signal: entry.controller.signal, routing: entry.routing,
+            checkpoint:async signal=>{
+              await entry.pause.checkpoint(signal,paused=>entry.routing.onPaused?.(paused));
+              if (entry.directoryId!==undefined && directoryChain(entry.workspacePath)!==entry.directoryId) {
+                throw new Error("Selected workspace changed.");
+              }
+            },
+          },
         );
 
-        const summary = completedPlan.specification ? trace(completedPlan.specification,completedPlan.steps,completedPlan.actions ?? []) : completedPlan.steps
+        const summary = completedPlan.specification ? trace(completedPlan.specification,completedPlan.steps,completedPlan.actions ?? []) :
+          entry.privateChat ? taskView(store,owner(Number(env.telegramAllowedUserId),entry.chatId),planId).detail :
+          completedPlan.steps
           .map((step) => {
             const icon =
               step.status === "completed"
@@ -162,7 +182,7 @@ export async function startTelegramBot(store = new TaskStore()): Promise<void> {
 
         await bot.telegram.sendMessage(
           entry.chatId,
-          `Planner finished: ${completedPlan.status}\n\n${redact(summary)}`.slice(
+          `Planner finished: ${completedPlan.status}\n${entry.privateChat ? "/status " : "/task "}${planId}\n\n${redact(summary)}`.slice(
             0,
             3900,
           ),
@@ -198,7 +218,6 @@ export async function startTelegramBot(store = new TaskStore()): Promise<void> {
     });
   }
 
-  const owner = (userId:number,chatId:number) => "telegram:"+userId+":"+chatId;
   let background:{chat:number;worker:QueueWorker;timer:NodeJS.Timeout}|undefined;
   const stopQueue=async()=>{
     if (!background) return;
@@ -223,7 +242,7 @@ export async function startTelegramBot(store = new TaskStore()): Promise<void> {
         }
         if (background) return ctx.reply("Queue worker already running.");
         const worker=new QueueWorker(store,user,{
-          approve:(actions,signal)=>requestActionApproval(bot,chat,actions,actions[0]!.taskId,actions[0]!.workspace,signal),
+          approve:(actions,signal)=>requestActionApproval(chat,actions,actions[0]!.taskId,actions[0]!.workspace,signal),
           notify:(id,text)=>{void bot.telegram.sendMessage(chat,id+" | "+text).catch(()=>{});},
         });
         const poll=()=>{
@@ -248,7 +267,7 @@ export async function startTelegramBot(store = new TaskStore()): Promise<void> {
       return ctx.reply(redact(error instanceof Error ? error.message : "Queue unavailable").slice(0,500));
     }
   });
-  bot.command(["git","changes","rollback"],async ctx=>{
+  bot.command(["git","changes","diff","rollback"],async ctx=>{
     if (!isOwner(ctx.from.id) || ctx.chat.type!=="private") return ctx.reply("Use the owner's private chat.");
     const input=ctx.message.text.replace(/^\/\w+(?:@\w+)?\s*/,"").trim();
     const command=ctx.message.text.split(/[@\s]/)[0];
@@ -271,7 +290,7 @@ export async function startTelegramBot(store = new TaskStore()): Promise<void> {
           const controller=new AbortController();
           // Return control to the bot so the owner can answer the approval prompt.
           const chat=ctx.chat.id;
-          void review.rollback([file],preview=>requestReview(bot,chat,id,preview,controller.signal),controller.signal)
+          void review.rollback([file],preview=>requestReview(chat,id,preview,controller.signal),controller.signal)
             .then(files=>ctx.reply(files.length ? "Restored "+file : "Rollback cancelled."))
             .catch(()=>ctx.reply("Rollback stopped. Check the file and task.")).catch(()=>{});
           return;
@@ -333,7 +352,7 @@ export async function startTelegramBot(store = new TaskStore()): Promise<void> {
     // Return to the update loop so the owner can approve, reject or cancel.
     const options:ProjectOptions = {
       store,owner:owner(ctx.from.id,chat),signal:controller.signal,
-      approve:(actions,signal)=>requestActionApproval(bot,chat,actions,actions[0]!.taskId,actions[0]!.workspace,signal),
+      approve:(actions,signal)=>requestActionApproval(chat,actions,actions[0]!.taskId,actions[0]!.workspace,signal),
       notify:(id,stage)=>{
         task = id;
         projects.set(id,{chat,controller});
@@ -352,35 +371,83 @@ export async function startTelegramBot(store = new TaskStore()): Promise<void> {
       .finally(()=>projects.delete(task));
   });
 
-  bot.command(["tasks","task"],async ctx=>{
-    if (!isOwner(ctx.from.id)) return ctx.reply("Access denied.");
+  const selected=new Map<number,{root:string;identity:string}>();
+  function selectWorkspace(input:string) {
+    const root=path.resolve(input);
+    if (!path.isAbsolute(input) || root===path.parse(root).root || cleanDisplay(input)!==input ||
+        /[\r\n\t]/.test(input) || !fs.lstatSync(root).isDirectory()) throw new Error("Invalid workspace");
+    return {root,identity:directoryChain(root)};
+  }
+  bot.command("workspace",async ctx=>{
+    if (!isOwner(ctx.from.id) || ctx.chat.type!=="private") return ctx.reply("Use the owner's private chat.");
+    const input=ctx.message.text.replace(/^\/workspace(?:@\w+)?\s*/,"").trim();
     try {
-      const summary = store.summary(owner(ctx.from.id,ctx.chat.id),ctx.message.text.split(/\s+/)[1]);
-      for (let i=0;i<summary.length;i+=3900) await ctx.reply(summary.slice(i,i+3900));
-    } catch { await ctx.reply("Task unavailable."); }
+      if (input==="clear") selected.delete(ctx.chat.id);
+      else if (input) selected.set(ctx.chat.id,selectWorkspace(input));
+      const choice=selected.get(ctx.chat.id);
+      return ctx.reply(choice ? "Selected workspace\n"+choice.root :
+        "No workspace selected. Use /workspace ABSOLUTE_PATH.");
+    } catch { return ctx.reply("Select an existing absolute project directory without links."); }
   });
 
-  bot.start(async (ctx) => {
-    await ctx.reply(
-      "Welcome to KYRO!\n\n" +
-        "/start - Start the bot\n" +
-        "/help - Show commands\n" +
-        "/ping - Check the bot\n" +
-        "/id - Show your Telegram user ID\n" +
-        "/new node-ts NAME PATH - Create and verify an HTTP project\n/repair PATH - Check and repair a trusted TypeScript project\n/browser PATH - Check a static site from private chat\n/memory - Manage workspace notes in private chat\n/git - Review Git status and diffs\n/changes ID - Review KYRO file changes\n/rollback ID PATH - Review a reverse diff\n/repo - Inspect repository in private chat\n/spec <goal> - Review a feature specification in private chat\n/revise ID feedback - Revise a draft\n/replan ID feedback - Replan after a failed check\n/plan <goal> - Generate and run a plan. Optional next line in private chat: profile: NAME\n/cancel <plan ID> - Stop a plan\n/queue - Private Agent queue, add, work, show, pause, resume, cancel or stop\n/tasks - Saved tasks\n/task <plan ID> - Review task\n/resume <plan ID> - Resume paused or interrupted work\n/model help - Model settings\n/providers - Provider health",
-    );
+  bot.command("pause",async ctx=>{
+    if (!isOwner(ctx.from.id) || ctx.chat.type!=="private") return ctx.reply("Use the owner's private chat.");
+    const id=ctx.message.text.split(/\s+/)[1] ?? "";
+    const entry=activePlans.get(id);
+    if (!entry?.running || entry.chatId!==ctx.chat.id || entry.controller.signal.aborted) {
+      return ctx.reply("No running plan with that ID in this chat.");
+    }
+    if (entry.resume) return ctx.reply("Already waiting for a model. Use /resume "+id);
+    return ctx.reply(entry.pause.request());
   });
 
-  bot.help(async (ctx) => {
-    await ctx.reply(
-      "KYRO commands:\n\n" +
-        "/start - Start the bot\n" +
-        "/help - Show commands\n" +
-        "/ping - Check the bot\n" +
-        "/id - Show your Telegram user ID\n" +
-        "/new node-ts NAME PATH - Create and verify an HTTP project\n/repair PATH - Check and repair a trusted TypeScript project\n/browser PATH - Check a static site from private chat\n/git - Review Git status and diffs\n/changes ID - Review KYRO file changes\n/rollback ID PATH - Review a reverse diff\n/repo - Inspect repository in private chat\n/spec <goal> - Review a feature specification in private chat\n/revise ID feedback - Revise a draft\n/replan ID feedback - Replan after a failed check\n/plan <goal> - Generate and run a plan. Optional next line in private chat: profile: NAME\n/cancel <plan ID> - Stop a plan\n/queue - Private Agent queue, add, work, show, pause, resume, cancel or stop\n/tasks - Saved tasks\n/task <plan ID> - Review task\n/resume <plan ID> - Resume paused or interrupted work\n/model help - Model settings\n/providers - Provider health",
-    );
+  bot.command(["tasks","task","status","history"],async ctx=>{
+    if (!isOwner(ctx.from.id)) return ctx.reply("Access denied.");
+    const user=owner(ctx.from.id,ctx.chat.id);
+    const [command,id]=ctx.message.text.replace(/@\w+/,"").split(/\s+/);
+    if ((command==="/status" || command==="/history") && ctx.chat.type!=="private") {
+      return ctx.reply("Use the owner's private chat.");
+    }
+    try {
+      if (command==="/status" && id) {
+        const draft=activePlans.get(id);
+        if (draft && draft.chatId===ctx.chat.id && !draft.running && Date.now()<draft.expires) {
+          return ctx.reply(id+" | awaiting plan approval");
+        }
+      }
+      const summary=id && command==="/status" ? taskView(store,user,id).detail : cleanDisplay(store.summary(user,id));
+      if (summary.length>3900) return ctx.replyWithDocument({source:Buffer.from(summary),filename:"kyro-task.txt"});
+      return ctx.reply(summary);
+    } catch { return ctx.reply("Task unavailable."); }
   });
+
+  const help=[
+    "KYRO commands",
+    "/workspace PATH - Select an existing private workspace for this session. Use clear to unset.",
+    "/run GOAL - Review a direct Agent task in the selected workspace",
+    "/plan GOAL - Review a multi-step plan",
+    "/spec GOAL - Review a feature specification",
+    "Optional lines on a new task: workspace: ABSOLUTE_PATH and profile: NAME",
+    "/revise ID feedback - Replace a pending draft",
+    "/replan ID feedback - Replan a failed specification",
+    "/status ID - Progress, results and recorded checks",
+    "/tasks or /history - Recent tasks",
+    "/task ID - Full task journal summary",
+    "/pause ID - Pause a running plan at a checkpoint",
+    "/resume ID - Continue paused or interrupted work",
+    "/cancel ID - Stop a task",
+    "/diff ID [PATH] or /changes ID [PATH] - Review recorded files",
+    "/rollback ID PATH - Review a reverse diff",
+    "/new node-ts NAME PATH - Create and verify an HTTP project",
+    "/repair PATH - Check and repair a TypeScript project",
+    "/browser PATH - Check a static site",
+    "/repo, /memory, /git - Inspect a workspace",
+    "/queue - Manage background jobs",
+    "/model help, /providers - Model settings and health",
+    "/start, /help, /ping, /id - Bot commands",
+  ].join("\n");
+  bot.start(ctx=>ctx.reply("Welcome to KYRO!\n\n"+help));
+  bot.help(ctx=>ctx.reply(help));
 
   bot.command("ping", async (ctx) => {
     await ctx.reply("Pong! KYRO is online.");
@@ -414,7 +481,7 @@ export async function startTelegramBot(store = new TaskStore()): Promise<void> {
         const {workspace} = planner.restore(id);
         const restored: ActivePlan = {
           planner, routing:session(ctx.chat.id), workspacePath:workspace, chatId:ctx.chat.id,
-          running:true, expires:Date.now(), controller:new AbortController(),
+          pause:new TaskPause(),privateChat:ctx.chat.type==="private",running:true, expires:Date.now(), controller:new AbortController(),
         };
         activePlans.set(id,restored);
         launchPlan(id,restored,true);
@@ -423,11 +490,12 @@ export async function startTelegramBot(store = new TaskStore()): Promise<void> {
         return ctx.reply(error instanceof Error ? redact(error.message) : "Task unavailable.");
       }
     }
+    if (entry.chatId===ctx.chat.id && entry.pause.resume()) return ctx.reply("Manual pause released.");
     if (!entry.resume || entry.chatId !== ctx.chat.id) return ctx.reply("No paused plan with that ID.");
     entry.resume();
     return ctx.reply("Checking model availability.");
   });
-  bot.command(["plan","spec","revise","replan"], async (ctx) => {
+  bot.command(["plan","run","spec","revise","replan"], async (ctx) => {
     if (!isOwner(ctx.from?.id)) {
       await ctx.reply(
         "Access denied. Configure TELEGRAM_ALLOWED_USER_ID in .env.",
@@ -439,8 +507,7 @@ export async function startTelegramBot(store = new TaskStore()): Promise<void> {
       ctx.message && "text" in ctx.message ? ctx.message.text : "";
 
     const command=messageText.split(/[@\s]/)[0]!;
-    const detailed=command!=="/plan";
-    if (detailed && ctx.chat.type!=="private") return ctx.reply("Use the owner's private chat.");
+    if (command!=="/plan" && ctx.chat.type!=="private") return ctx.reply("Use the owner's private chat.");
     const rawRequest=messageText.replace(/^\/\w+(?:@\w+)?\s*/,"").trim();
 
     if (redact(rawRequest) !== rawRequest) {
@@ -452,11 +519,11 @@ export async function startTelegramBot(store = new TaskStore()): Promise<void> {
     let prior:ActivePlan|undefined;
     let original:string|undefined;
     if (revise) {
-      if (!feedback.length) return ctx.reply("Provide the specification ID and feedback.");
+      if (!feedback.length) return ctx.reply("Provide the draft ID and feedback.");
       if (command==="/revise") {
         prior=activePlans.get(previousId);
         if (!prior || prior.running || prior.chatId!==ctx.chat.id || prior.expires<=Date.now() ||
-            !prior.planner.getPlan(previousId)?.specification) return ctx.reply("Draft unavailable.");
+            !prior.planner.getPlan(previousId)) return ctx.reply("Draft unavailable.");
         original=prior.workspacePath;
       } else {
         try {
@@ -466,20 +533,21 @@ export async function startTelegramBot(store = new TaskStore()): Promise<void> {
         } catch { return ctx.reply("Specification unavailable."); }
       }
     }
+    const previous=prior?.planner.getPlan(previousId);
+    const direct=command==="/run" || !!prior?.direct;
+    const specification=command==="/spec" || command==="/replan" || !!previous?.specification;
     const requestLines = rawRequest.split(/\r?\n/);
     const profiles=requestLines.filter(line=>/^\s*profile\s*:/i.test(line));
     const profile=profiles[0]?.replace(/^\s*profile\s*:/i,"").trim();
     if (profiles.length && (revise || ctx.chat.type!=="private" || profiles.length!==1 || !profile ||
         !Object.hasOwn(modelGateway().config.profiles,profile) || modelGateway().config.profiles[profile]!.maxCostUsd)) {
-      return ctx.reply("Use one configured free profile on a new /plan or /spec in private chat.");
+      return ctx.reply("Use one configured free profile on a new /run, /plan or /spec in private chat.");
     }
-    const workspaceLine = requestLines.find((line) =>
-      /^workspace\s*:/i.test(line),
-    );
-
-    const rawWorkspacePath = workspaceLine
-      ? workspaceLine.replace(/^workspace\s*:/i, "").trim()
-      : process.cwd();
+    const paths=requestLines.filter(line=>/^\s*workspace\s*:/i.test(line));
+    if (paths.length>1 || (revise && paths.length)) return ctx.reply("Use one workspace on a new task only.");
+    const workspaceLine=paths[0];
+    const choice=ctx.chat.type==="private" && !original && !workspaceLine ? selected.get(ctx.chat.id) : undefined;
+    const rawWorkspacePath=original ?? workspaceLine?.replace(/^\s*workspace\s*:/i,"").trim() ?? choice?.root ?? process.cwd();
 
     if (!rawWorkspacePath) {
       await ctx.reply("Please provide a workspace path.");
@@ -494,21 +562,28 @@ export async function startTelegramBot(store = new TaskStore()): Promise<void> {
     }
 
     const workspacePath = path.resolve(original ?? rawWorkspacePath);
-    if (detailed && (!original && !workspaceLine || path.parse(workspacePath).root===workspacePath ||
-        !fs.existsSync(workspacePath))) return ctx.reply("Add workspace: ABSOLUTE_PATH on the next line for an existing project.");
-
-    if (
-      fs.existsSync(workspacePath) &&
-      !fs.statSync(workspacePath).isDirectory()
-    ) {
-      await ctx.reply("The workspace path exists but is not a directory.");
-      return;
+    let directoryId:string|undefined;
+    try {
+      if (direct || specification || choice || original) {
+        if (!original && !workspaceLine && !choice) throw new Error();
+        directoryId=selectWorkspace(workspacePath).identity;
+        const expected=prior?.directoryId ?? choice?.identity;
+        if (expected!==undefined && expected!==directoryId) throw new Error();
+      } else if (fs.existsSync(workspacePath)) {
+        if (!fs.statSync(workspacePath).isDirectory()) throw new Error();
+        directoryId=directoryChain(workspacePath);
+      }
+    } catch {
+      return ctx.reply("Select an existing workspace with /workspace ABSOLUTE_PATH or add a workspace: line.");
     }
 
     const goalLines=requestLines.filter(line=>line!==workspaceLine && line!==profiles[0]);
 
-    const goal = goalLines.join("\n").trim();
+    const goal=previous && !specification
+      ? previous.goal+"\nAdditional instructions from owner: "+feedback.join(" ")
+      : goalLines.join("\n").trim();
 
+    if (goal.length>8000) return ctx.reply("Please shorten this request.");
     if (!goal) {
       await ctx.reply(
         "Usage:\n/plan Create a TypeScript project\nworkspace: E:\\Projects\\MyProject",
@@ -517,20 +592,24 @@ export async function startTelegramBot(store = new TaskStore()): Promise<void> {
     }
 
     if (prior) activePlans.delete(previousId);
-    const statusMessage = await ctx.reply("Generating your plan...");
+    const statusMessage = await ctx.reply(direct ? "Preparing Agent task..." : "Generating your plan...");
+    let draftId:string|undefined;
 
     try {
       const planner = prior?.planner ?? new Planner(store,owner(ctx.from.id,ctx.chat.id));
       const routing = prior?.routing ?? session(ctx.chat.id);
       routing.bindWorkspace(workspacePath);
       if (profile) await routing.useProfile(profile);
-      const plan = revise ? await planner.reviseSpecification(previousId,feedback.join(" "),routing)
-        : detailed ? await planner.createSpecification(goal,routing) : await planner.createPlan(goal, routing);
+      const plan = direct ? planner.createPlanFromSteps(goal,[{id:"agent",description:goal,dependencies:[]}])
+        : revise && specification ? await planner.reviseSpecification(previousId,feedback.join(" "),routing)
+        : specification ? await planner.createSpecification(goal,routing) : await planner.createPlan(goal,routing);
+      draftId=plan.id;
 
       activePlans.set(plan.id, {
         planner, routing,
         chatId: ctx.chat.id,
-        running: false,
+        privateChat:ctx.chat.type==="private",running: false, pause:new TaskPause(),messageId:statusMessage.message_id,direct,
+        ...(directoryId!==undefined && {directoryId}),
         workspacePath,
         expires: Date.now() + approvalMs,
         controller: new AbortController(),
@@ -549,7 +628,8 @@ export async function startTelegramBot(store = new TaskStore()): Promise<void> {
         )
         .join("\n\n");
 
-      const detail=plan.specification ? review(plan.specification)+"\n\nTo revise, send /revise "+plan.id+" followed by feedback." : stepsText;
+      const detail=(plan.specification ? review(plan.specification) : direct ? "Direct Agent task" : stepsText)+
+        (ctx.chat.type==="private" ? "\nTo revise, send /revise "+plan.id+" followed by feedback." : "");
       const proposal = `Plan ${plan.id}\nGoal: ${plan.goal}\nWorkspace: ${workspacePath}\n${routing.policy ? "Profile "+routing.policy.name+"\n" : ""}\n${detail}`;
       if (redact(proposal) !== proposal) {
         activePlans.delete(plan.id);
@@ -583,6 +663,7 @@ export async function startTelegramBot(store = new TaskStore()): Promise<void> {
         },
       );
     } catch (error) {
+      if (draftId) activePlans.delete(draftId);
       await ctx.reply(error instanceof RoutingPaused ? error.message + " Retry /plan when ready." :
         "Could not generate or display the plan. Check provider and bot settings.");
     }
@@ -613,6 +694,7 @@ export async function startTelegramBot(store = new TaskStore()): Promise<void> {
     const planId = ctx.match[2]!;
     const entry = activePlans.get(planId);
     if (!isOwner(ctx.from.id) || !entry || entry.chatId !== ctx.chat?.id ||
+        entry.messageId!==ctx.callbackQuery.message?.message_id ||
         entry.running || Date.now() >= entry.expires) {
       await ctx.answerCbQuery("Plan unavailable or already handled.").catch(() => {});
       return;
@@ -636,7 +718,8 @@ export async function startTelegramBot(store = new TaskStore()): Promise<void> {
   bot.action(/^action:(approve|reject):([a-f0-9-]+)$/, async ctx => {
     const pending = pendingApprovals.get(ctx.match[2]!);
     if (!isOwner(ctx.from.id) || !pending || pending.chatId !== ctx.chat?.id ||
-        Date.now() >= pending.expires) {
+        await pending.messageId!==ctx.callbackQuery.message?.message_id ||
+        pendingApprovals.get(ctx.match[2]!)!==pending || Date.now() >= pending.expires) {
       await ctx.answerCbQuery("Approval unavailable.").catch(() => {});
       return;
     }

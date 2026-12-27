@@ -1,3 +1,5 @@
+import { cleanDisplay } from "./git/review.js";
+import { monitor } from "./task-view.js";
 import { inspectGit,reviewTask } from "./git/cli.js";
 import { review } from "./spec/specification.js";
 import path from "node:path";
@@ -28,6 +30,14 @@ async function withCancellation<T>(run: (signal: AbortSignal) => Promise<T>) {
   } finally {
     process.off("SIGINT", cancel);
   }
+}
+
+function cliPlanner(store:TaskStore) {
+  const planner=new Planner(store);
+  planner.onStep=(number,total,description)=>{
+    console.log("Step "+number+"/"+total+" | "+cleanDisplay(description).slice(0,300));
+  };
+  return planner;
 }
 
 function cliSession() {
@@ -89,7 +99,7 @@ async function runCLI(store: TaskStore) {
   let profile="";
   let workspace=process.cwd();
   for (;;) {
-    mode = await text({ message: "Choose new, repair, browser, spec, repo, git, memory, chat, agent, planner, /model profiles, /changes ID, /rollback ID, /queue, /tasks, /resume ID, /cancel ID or /providers", placeholder: "planner" });
+    mode = await text({ message: "Choose new, repair, browser, spec, repo, git, memory, chat, agent, planner, goal, /model profiles, /changes ID, /rollback ID, /queue, /tasks, /telegram [ID], /status ID, /resume ID, /cancel ID or /providers", placeholder: "planner" });
     if (typeof mode !== "string") return;
     profile="";
     if (/^(agent|planner)\s+--/.test(mode.trim())) {
@@ -110,6 +120,16 @@ async function runCLI(store: TaskStore) {
       continue;
     }
     const [command, id] = mode.trim().split(/\s+/);
+    if (command && ["/telegram","/status","/history","/watch"].includes(command)) {
+      try {
+        await withCancellation(signal=>monitor(store,id,{
+          telegram:command==="/telegram",watch:command==="/watch",
+        },signal,console.log));
+      } catch (error) {
+        if (!(error instanceof Error && error.name==="AbortError")) console.error("Task unavailable. Check the ID and owner.");
+      }
+      continue;
+    }
     if (command==="browser" || command==="/browser") {
       try {
         const choice=id ? mode.trim().replace(/^\/?browser\s+/,"") :
@@ -144,23 +164,29 @@ async function runCLI(store: TaskStore) {
       }
       continue;
     }
-    if (command==="spec" || command==="/spec" || command==="/replan") {
+    if (command==="goal" || command==="spec" || command==="/spec" || command==="/replan") {
       try {
         const replan=command==="/replan";
         const previous=replan && id ? store.inspect("cli",id) : undefined;
         if (replan && (!previous?.data.specification || previous.status!=="failed")) {
           console.log("Use /replan ID for a failed specification."); continue;
         }
-        const dir=previous?.data.workspace ?? (id ? mode.trim().replace(/^\/?spec\s+/,"") :
+        const dir=previous?.data.workspace ?? (id ? mode.trim().replace(/^\/?(?:goal|spec)\s+/,"") :
           await text({message:"Absolute project directory",initialValue:process.cwd()}));
         if (typeof dir!=="string") continue;
         if (!path.isAbsolute(dir) || path.resolve(dir)===path.parse(dir).root ||
           redact(dir)!==dir || !statSync(dir).isDirectory()) throw new Error("Choose an existing project directory.");
-        const request=await text({message:replan ? "What should change after the failure?" : "Describe the feature and its constraints"});
+        let request=await text({message:command==="goal" ? "What outcome should KYRO deliver?" : replan ? "What should change after the failure?" : "Describe the feature and its constraints"});
         if (typeof request!=="string" || !request.trim()) continue;
+        if (command==="goal") {
+          const check=await text({message:"What observable result should the acceptance test verify?"});
+          if (typeof check!=="string" || !check.trim()) continue;
+          request=request.trim()+"\nRequired acceptance test: "+check.trim();
+          if (redact(request)!==request) throw new Error("Remove credentials from the goal and acceptance test.");
+        }
         const routing=cliSession();
         routing.bindWorkspace(dir);
-        const planner=new Planner(store);
+        const planner=cliPlanner(store);
         let plan=await withCancellation(signal=>previous
           ? planner.reviseSpecification(previous.data.id,request,routing,signal)
           : planner.createSpecification(request,routing,signal));
@@ -283,7 +309,7 @@ async function runCLI(store: TaskStore) {
           store.cancel("cli",id);
           console.log("Task cancelled.");
         } else {
-          const planner = new Planner(store);
+          const planner = cliPlanner(store);
           const {workspace} = planner.restore(id);
           console.log(store.summary("cli",id));
           if (await confirm({message:"Resume this task in its original workspace?"}) !== true) continue;
@@ -313,7 +339,7 @@ async function runCLI(store: TaskStore) {
       return;
     }
 
-    const planner = new Planner(store);
+    const planner = cliPlanner(store);
 
     try {
       const routing=await taskSession(store,workspace,profile);
@@ -373,7 +399,7 @@ async function runCLI(store: TaskStore) {
 
     if (typeof prompt !== "string" || !prompt.trim()) return;
     try {
-      const planner = new Planner(store);
+      const planner = cliPlanner(store);
       const plan = planner.createPlanFromSteps(prompt,[{id:"agent",description:prompt,dependencies:[]}]);
       console.log("Task",plan.id);
       const routing=await taskSession(store,workspace,profile);

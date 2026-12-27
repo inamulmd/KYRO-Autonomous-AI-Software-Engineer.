@@ -4,6 +4,7 @@
 
 | Work | Start here | Check with |
 |---|---|---|
+| Private Telegram task monitoring, operator pause and CLI goal mode | `modes/task-view.ts`, `modes/task-pause.ts`, `modes/telegram.ts`, `modes/cli.ts`, `index.ts`, `modes/planner/planner.ts` | `modes/test-interfaces.ts`, `modes/test-telegram.ts` |
 | Startup and command routing | `index.ts`, `tui/wakeup.ts`, `modes/cli.ts`, `modes/telegram.ts` | `modes/test-telegram.ts` and local CLI |
 | Task profiles, adaptive ranking and spending | `ai/model-pool.ts`, `ai/task-routing.ts`, `ai/model-gateway.ts`, `modes/task-store.ts` | `ai/test-task-routing.ts`, `ai/test-providers.ts`, `modes/test-recovery.ts` |
 | Provider selection and retries | `ai/model-gateway.ts`, `ai/providers.ts`, `ai/context.ts` | `ai/test-routing.ts`, `ai/test-providers.ts` |

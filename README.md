@@ -6,6 +6,7 @@ A local TypeScript AI coding assistant with CLI and Telegram interfaces. It supp
 
 ## Features
 
+- **CLI and Telegram** share task progress and recorded checks. [Follow a Telegram task in a second terminal](#follow-a-telegram-task-from-the-cli).
 - **Skills and plugins** let you add project or global references and run reviewed MCP workflows. Try the [package health example](docs/EXTENSIONS.md) without an API key.
 - **Team verification** lets a coding agent propose a module change and an independent reviewer suggest edge cases. See [the team guide](#verify-a-change-with-a-coder-and-reviewer).
 - **Background jobs** schedule Agent tasks, run up to two independent workspaces concurrently and lock conflicting directories. See [the queue guide](#schedule-background-agent-tasks).
@@ -76,9 +77,10 @@ Choose **CLI**, **Telegram**, or **Exit** from the startup menu.
 
 ### CLI
 
-Choose **CLI**, then select `new`, `repair`, `browser`, `spec`, `repo`, `git`, `memory`, `chat`, `agent`, or `planner`.
+Choose **CLI**, then select `new`, `repair`, `browser`, `spec`, `repo`, `git`, `memory`, `chat`, `agent`, `goal`, or `planner`.
 
 - **browser** runs a local site through a desktop and mobile flow. Enter `browser demo` to try the [bouquet form](#verify-a-browser-flow).
+- **goal** asks for an outcome and an observable acceptance test. It opens the specification review flow so you can revise the checks before approving. Use `goal ABSOLUTE_PATH` to choose the project directly.
 - **spec** prepares a reviewable feature specification with requirements, target files and acceptance tests.
 - **git** inspects Git changes, branches and worktrees. Use `/changes ID` or `/rollback ID` for a completed task.
 - **memory** saves and reviews project notes for later Agent and Planner tasks.
@@ -100,6 +102,8 @@ Available commands:
 - `/help` — show available commands.
 - `/ping` — check that the bot is online.
 - `/id` — show your numeric Telegram user ID.
+- `/workspace PATH` selects a project for this private chat session. `/run GOAL` proposes a single Agent task. Use `/revise ID feedback` before approval.
+- `/status ID`, `/pause ID`, `/resume ID`, `/cancel ID`, `/history` and `/diff ID [PATH]` monitor and review tasks.
 - `/queue` lists your private queue. Use `/queue add GOAL` with a workspace line and `/queue work` to start processing.
 - `/browser ABSOLUTE_PATH` checks a trusted static site on the bot host in the owner's private chat.
 - `/memory help` explains private project notes and workspace selection.
@@ -118,6 +122,37 @@ Example:
 Use `/cancel <plan ID>` to stop a pending or running plan. Plan and action approvals expire after five minutes. Use a private chat. Telegram receives the action details, including file contents for review. Large proposals are attached as text documents. Use the local CLI for private work.
 
 The bot first displays the proposed plan. Approving the plan starts execution; individual staged actions are shown with **Approve actions** and **Reject actions** buttons. Keep the terminal running while using the bot. The Agent and shell commands run on the machine hosting the Node.js process, not inside Telegram.
+
+## Follow a Telegram task from the CLI
+
+Run the bot and CLI under the same local OS account with the same `TELEGRAM_ALLOWED_USER_ID`. From the configured owner's private chat, send each of these messages separately. Choose an existing, trusted directory on the host.
+
+```text
+/workspace E:\Projects\Example
+/run Create a file named demo.txt containing exactly "ready"
+```
+
+Review the draft. To add instructions before approving, send `/revise ID feedback`. The new draft replaces the earlier buttons. Approve the latest draft and copy its task ID. When the file approval arrives, leave it pending and run these commands from the KYRO checkout in another terminal.
+
+```powershell
+node --import tsx index.ts tasks --telegram
+$id = Read-Host "Paste the task ID"
+node --import tsx index.ts tasks $id --telegram --watch
+```
+
+Approve or reject the file in Telegram. The watcher prints progress when it changes, then displays the recorded result. Ctrl+C stops only the watcher. After a successful write, compare Telegram `/status ID` and `/diff ID demo.txt` with the following commands.
+
+```powershell
+node --import tsx index.ts tasks $id --telegram
+node --import tsx index.ts tasks $id --telegram --changes
+node --import tsx index.ts tasks $id --telegram --diff demo.txt
+```
+
+- Without `--telegram`, the command reads CLI-owned tasks. At the interactive prompt use `/telegram [ID]` for a snapshot of the private bot history or `/history`, `/status ID` and `/watch ID` for local work. A watcher can attach after execution starts. Drafts awaiting plan approval live only in the bot.
+- The Telegram monitor uses the configured numeric user ID as the private chat ID. It offers no group selection, approvals, cancellation or rollback. Keep the SQLite file private. Anyone who controls this OS account can read its local data.
+- `/workspace` shows the selection and `/workspace clear` clears it. A `workspace: ABSOLUTE_PATH` line overrides the selection for a new task. The bot forgets the selection on restart. The selected directory applies to `/run`, `/plan` and `/spec`. Existing `/plan` behavior still allows a new directory or the bot's working directory when no workspace is selected.
+- `/pause ID` requests a stop at the next Agent checkpoint. An active command can finish and an open approval can still expire. A task can finish before another checkpoint. Watch for `paused` in the task status. Use `/resume ID` or `/cancel ID` in the original chat. The task deadline and workspace lock remain in force. Use the separate queue controls for queued jobs.
+- Step reports contain model text. Recorded checks describe the operations KYRO verified at execution time. File diffs use the original checkpoints and refuse changed or untracked targets. Review important results with project tests.
 
 ## Verify a change with a coder and reviewer
 
@@ -493,7 +528,7 @@ Set `autoResume: true` to let a waiting call retry after a known reset or estima
 
 When a CLI Agent task or an approved CLI or Telegram plan starts execution, KYRO saves a task ID and its progress in `$HOME\.kyro\tasks.sqlite`. Node 22.14 may print an experimental SQLite warning. No database server is required.
 
-Use the CLI mode prompt or the original owner and chat in Telegram. Each interface shows its own tasks.
+Use the CLI mode prompt or the original owner and chat in Telegram. Each interface defaults to its own tasks. The [CLI monitor](#follow-a-telegram-task-from-the-cli) can also read the owner's private Telegram tasks.
 
 | Command | Action |
 |---|---|

@@ -13,6 +13,18 @@ program
   .description("Wake up KYRO")
   .action(runWakeup);
 
+program.command("tasks")
+  .description("Review KYRO task history, progress and recorded checks")
+  .argument("[id]","Task ID from the history list")
+  .option("--telegram","Read the configured Telegram owner's private tasks")
+  .option("--watch","Follow a running task until it stops")
+  .option("--changes","List changed files for a finished task")
+  .option("--diff <file>","Review one recorded file change")
+  .action(async (id,options)=>{
+    const {tasksCLI}=await import("./modes/task-view.js");
+    await tasksCLI(id,options);
+  });
+
 program.command("extensions")
   .description("Discover skills and review or run a local MCP workflow")
   .argument("[action]","list, inspect, check or run","list")

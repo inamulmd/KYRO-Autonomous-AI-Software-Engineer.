@@ -1,6 +1,6 @@
 # KYRO engineering progress
 
-The latest milestone is [Phase 13](#phase-13--skills-plugins-and-mcp). Phases 1B and 1C were pushed together as [1ba7296](https://github.com/inamulmd/KYRO-Autonomous-AI-Software-Engineer./commit/1ba72961e7d9b8c904ed9861c11d9af27acb1974). The GitHub main branch hash matched the local commit.
+The latest milestone is [Phase 14](#phase-14--advanced-cli-and-telegram-experience). Phases 1B and 1C were pushed together as [1ba7296](https://github.com/inamulmd/KYRO-Autonomous-AI-Software-Engineer./commit/1ba72961e7d9b8c904ed9861c11d9af27acb1974). The GitHub main branch hash matched the local commit.
 
 ## Milestone and objective
 
@@ -768,6 +768,46 @@ The registry reads bounded skill directories and versioned manifests without sta
 
 Version 1 accepts self-contained local Node servers with fixed text inputs. It does not implement remote transports. The server can use the network. Node permissions and redaction are limited safeguards. Inspect code and data before granting access. Agent results can reach the selected model. See [the guide](EXTENSIONS.md) for limits and revocation.
 
-Estimated manual engineering and review effort is three to five developer days. Phase 13 is local. Suggested commit is `feat: register permission-scoped skills and local MCP workflows`.
+Estimated manual engineering and review effort is three to five developer days. Phase 13 was pushed to GitHub main as [5c69bec](https://github.com/inamulmd/KYRO-Autonomous-AI-Software-Engineer./commit/5c69becae8c2c687a08a8f495523c3bce179915b). The remote commit matched local HEAD.
 
-Next is Phase 14, advanced CLI and Telegram experience. Start by mapping task history, status, cancellation and resume to shared commands and testing that both interfaces enforce the same owner and workspace boundaries.
+## Phase 14 — Advanced CLI and Telegram experience
+
+### Objective, problem and value
+
+Operators could start work in Telegram but the CLI only showed its own tasks. This milestone lets the configured owner monitor a private Telegram task from the same OS account, inspect the recorded outcome and compare file changes in a second terminal. Controls and approvals remain with the original owner and chat.
+
+### Architecture and implementation
+
+The monitor reads the existing SQLite journal. A shared formatter reports step and tool progress, separates model reports from recorded checks, and displays outcomes after work stops. The watcher polls every 750 ms and prints changed progress. It uses the configured private owner identity and exposes no task mutation commands. An interactive goal prompts for an outcome and testable acceptance condition before specification review.
+
+Telegram adds session workspace selection, direct Agent drafts, draft revision, status, history, diff and cooperative pause. Workspace identities are checked before launching selected work and at execution checkpoints. Bot-local approval records match the owner, chat, message and one-time decision. Revision invalidates the previous buttons. Pause uses existing Agent checkpoints and journals the paused state without extending the original deadlines.
+
+### Files changed
+
+| Paths | Responsibilities |
+|---|---|
+| `index.ts`, `modes/task-view.ts` | Task command, owner scoping, progress polling, result and file review |
+| `modes/cli.ts`, `modes/planner/planner.ts` | Goal prompts, interactive monitor shortcuts and live step notifications |
+| `modes/telegram.ts`, `modes/task-pause.ts` | Bot commands, workspace selection, draft replacement, approval binding and cooperative pause |
+| `modes/test-interfaces.ts`, `package.json` | Real subprocess handoff fixture, cancellation coverage and regression registration |
+| `README.md`, `docs/REPOSITORY.md`, `docs/PROGRESS.md` | Operator walkthrough, implementation map and milestone evidence |
+
+### Verification and acceptance
+
+`npm.cmd run typecheck` passed. `npm.cmd test` passed 176 tests and `npm.cmd run test:browser` passed three Chromium checks with no failures, skips or cancellations. The focused `node --import tsx --test modes/test-interfaces.ts` run passed both tests and `node --import tsx --test modes/test-telegram.ts` passed nine tests. `git diff --check` passed. See the [handoff walkthrough](../README.md#follow-a-telegram-task-from-the-cli) for the operator commands.
+
+| Criterion | Status | Evidence |
+|---|---|---|
+| Start a Telegram task, monitor it from CLI and review the verified result in either interface | PASS | A simulated private update created a real reviewed Agent task. A separate CLI process observed pending approval, pause and completion. Both surfaces reported the same five-byte write and diff. |
+| Preserve owner authorization and bind callbacks to the right task and user | PASS | Tests rejected stale drafts, mismatched message IDs, other users, other chats and duplicate decisions. Local history could not fetch the private task by ID. |
+| Provide instructions and review plans, changes and selected artifacts | PASS | A revision reached the scripted model, the file was approved once, and both interfaces showed the approved file diff. |
+| Pause, resume, cancellation and recovery | PASS | The paused task withheld the write until the correct chat resumed. Cancellation released a blocked checkpoint. Existing recovery tests exercise saved evidence and interrupted operations. |
+| Interactive goal prompts, live bot delivery and live inference | NOT TESTED | Tests used mocked Telegram transport and scripted inference on Windows. The CLI monitor, database, execution checks and filesystem operations ran locally. |
+
+### Risks, effort, progress and next step
+
+The monitor requires the same local user database and assumes a private chat ID matching the configured user ID. Anyone with access to that account can read its data. Chat selections and draft approvals are temporary. A checkpoint pause cannot suspend an in-flight command. Step reports can be inaccurate. The evidence covers recorded operations only.
+
+Estimated manual engineering and review effort is three to five developer days. Phase 14 is local. Suggested commit is `feat: monitor private Telegram tasks and review verified results from the CLI`.
+
+Phase 15 covers the desktop application. Start by comparing Electron and Tauri for Node integration, development complexity, Windows packaging, memory use and maintenance using the shared task view.
