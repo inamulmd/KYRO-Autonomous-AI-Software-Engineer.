@@ -6,6 +6,7 @@ A local TypeScript AI coding assistant with CLI and Telegram interfaces. It supp
 
 ## Features
 
+- **Skills and plugins** let you add project or global references and run reviewed MCP workflows. Try the [package health example](docs/EXTENSIONS.md) without an API key.
 - **Team verification** lets a coding agent propose a module change and an independent reviewer suggest edge cases. See [the team guide](#verify-a-change-with-a-coder-and-reviewer).
 - **Background jobs** schedule Agent tasks, run up to two independent workspaces concurrently and lock conflicting directories. See [the queue guide](#schedule-background-agent-tasks).
 - **Task recovery** saves Agent and Planner progress locally and lets you review interrupted tasks before resuming.

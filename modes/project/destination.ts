@@ -9,7 +9,7 @@ function directoryId(dir:string) {
   return info.dev+":"+info.ino+":"+info.birthtimeNs;
 }
 
-function chain(dir:string) {
+export function directoryChain(dir:string) {
   const root = path.parse(dir).root;
   let current = root;
   return path.relative(root,dir).split(path.sep).filter(Boolean).map(part=>{
@@ -38,7 +38,7 @@ function validate(input:string) {
   if (dir === parent || dir.split(path.sep).some(p=>[".git",".kyro","node_modules"].includes(p.toLowerCase()))) {
     throw new Error("Protected destination");
   }
-  const parentId = chain(parent);
+  const parentId = directoryChain(parent);
   const repo = workspaceIdentity(repository);
   const identity = workspaceIdentity(dir);
   if (identity === repo || identity.startsWith(repo+path.sep)) throw new Error("Choose a directory outside KYRO");
@@ -47,9 +47,9 @@ function validate(input:string) {
 
 export function existingProject(input:string) {
   const {dir,identity} = validate(input);
-  const original = chain(dir);
+  const original = directoryChain(dir);
   return {dir,check:()=>{
-    if (chain(dir)!==original || workspaceIdentity(dir)!==identity) throw new Error("Repair workspace changed");
+    if (directoryChain(dir)!==original || workspaceIdentity(dir)!==identity) throw new Error("Repair workspace changed");
   }};
 }
 
@@ -58,7 +58,7 @@ export function destination(input:string) {
   let id = fs.lstatSync(dir,{throwIfNoEntry:false}) ? directoryId(dir) : undefined;
   if (id) empty(dir);
   const check = () => {
-    if (chain(parent)!==parentId || workspaceIdentity(dir)!==identity || (id && id!==directoryId(dir))) {
+    if (directoryChain(parent)!==parentId || workspaceIdentity(dir)!==identity || (id && id!==directoryId(dir))) {
       throw new Error("Project destination changed since approval");
     }
   };
@@ -78,7 +78,7 @@ export function destination(input:string) {
 
 export function plainFile(root:string,relative:string) {
   const file = path.join(root,relative);
-  chain(path.dirname(file));
+  directoryChain(path.dirname(file));
   const info = fs.lstatSync(file);
   if (!info.isFile() || info.nlink !== 1) throw new Error("Expected a regular project file: "+relative);
   return file;

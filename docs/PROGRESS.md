@@ -1,6 +1,6 @@
 # KYRO engineering progress
 
-The latest milestone is [Phase 12](#phase-12--multi-agent-engineering-system). Phases 1B and 1C were pushed together as [1ba7296](https://github.com/inamulmd/KYRO-Autonomous-AI-Software-Engineer./commit/1ba72961e7d9b8c904ed9861c11d9af27acb1974). The GitHub main branch hash matched the local commit.
+The latest milestone is [Phase 13](#phase-13--skills-plugins-and-mcp). Phases 1B and 1C were pushed together as [1ba7296](https://github.com/inamulmd/KYRO-Autonomous-AI-Software-Engineer./commit/1ba72961e7d9b8c904ed9861c11d9af27acb1974). The GitHub main branch hash matched the local commit.
 
 ## Milestone and objective
 
@@ -728,6 +728,46 @@ A coder can pass visible examples while missing a boundary condition. A separate
 
 Only synchronous, self-contained scalar functions in one existing module are supported. Node permissions and a separate JavaScript context reduce exposure but cannot guarantee isolation of hostile code. Review the proposed source before executing it. A reviewer can give incorrect advice. The benchmark used a fixed boundary probe and scripted revisions. Both workflows missed a negative-input defect. Additional live comparisons are needed before generalizing or expanding roles.
 
-Estimated manual engineering and review effort is four to six developer days. Phase 12 is local. Suggested commit is `feat: coordinate scoped coding and independent review with verified acceptance checks`.
+Estimated manual engineering and review effort is four to six developer days. Phase 12 was pushed to GitHub main as [c372e13](https://github.com/inamulmd/KYRO-Autonomous-AI-Software-Engineer./commit/c372e13108fc0289728feb84618edeb395b3fdea). The remote hash matched local HEAD.
 
-Phase 13 covers skills, plugins and MCP. Start with read-only project skill discovery, manifest validation and explicit permission declarations before enabling any external tools.
+## Phase 13 — Skills, plugins and MCP
+
+### Objective, problem and value
+
+Developers could read some global reference files but had no way to register a project workflow without editing KYRO. Phase 13 adds reusable project and user skills, operator-controlled tool registration and a local MCP client. The first plugin reviews package scripts and dependency ranges without installing packages, running workspace scripts or requiring model credits.
+
+### Architecture and implementation
+
+The registry reads bounded skill directories and versioned manifests without starting plugin code. A grant binds the workspace, scoped workflow name and package content. The Agent tool factory exposes a strict empty input schema for each eligible workflow. The executor stages an external process action with an input fingerprint and the complete step list. The standard approval path controls execution. KYRO checks the files and grant again before starting a temporary Node process. The client negotiates MCP, checks all selected tool schemas before sending file text, then returns bounded observations labeled as untrusted. There is no shell interpolation. The existing Agent loop in `modes/agent/agent.ts` remains unchanged.
+
+### Files changed
+
+| Paths | Responsibilities |
+|---|---|
+| `modes/extensions/catalog.ts`, `modes/project/destination.ts` | Discovery, shared directory checks, manifests, scoped grants and review snapshots |
+| `modes/extensions/mcp.ts` | Stdio lifecycle, paginated tool discovery, validation, calls and termination |
+| `modes/agent/agent-tools.ts`, `modes/agent/tool-executor.ts` | Agent registration, skill reads and approved execution |
+| `index.ts`, `modes/extensions/cli.ts` | List, inspect, check and run commands |
+| `examples/extensions/package/SKILL.md`, `examples/extensions/package/kyro.plugin.json`, `examples/extensions/package/server.mjs` | Package health reference, two-step workflow and executable MCP example |
+| `modes/extensions/test-extensions.ts`, `package.json` | Offline integration tests and regression suite registration |
+| `README.md`, `docs/REPOSITORY.md`, `docs/EXTENSIONS.md`, `docs/PROGRESS.md` | Entry points, privacy guidance, install and authoring instructions, milestone report |
+
+### Verification and acceptance
+
+`npm.cmd run typecheck` passed. `npm.cmd test` passed all 174 tests, including 14 extension tests. `npm.cmd run test:browser` passed all three Chromium checks. There were no skips or cancellations. An earlier run encountered a runtime interruption and failures in the Ollama, Git worktree and npm install fixtures. All three passed on the full rerun with unchanged timeouts. `git diff --check` passed and `git diff -- modes/agent/agent.ts` was empty.
+
+| Criterion | Status | Evidence |
+|---|---|---|
+| Add a development capability through a documented extension without changing the core Agent execution loop | PASS | The [example](EXTENSIONS.md) installed into a temporary project. A scripted model selected the dynamic tool. One approval led to two real MCP calls and a verified process exit. The Agent received both observations. |
+| Discover project, global and legacy skills safely | PASS | Tests distinguished scopes, preserved legacy references, redacted sensitive content and rejected undiscovered or linked files. |
+| Configure and register compatible, permission-scoped workflows | PASS | Tests rejected invalid versions, duplicate names, unknown fields, traversal, unauthorized projects, changed inputs and revoked grants. |
+| Check availability and handle untrusted MCP responses | PASS | Tests exercised pagination, missing tools, schema and protocol mismatches, wrong IDs, tool errors, nonzero exit, oversized output and cancellation. |
+| Live-provider selection, third-party servers, interactive terminal prompts and non-Windows platforms | NOT TESTED | The automated runs used local Node servers, simulated model decisions and noninteractive CLI subprocesses on Windows. |
+
+### Risks, effort, progress and next step
+
+Version 1 accepts self-contained local Node servers with fixed text inputs. It does not implement remote transports. The server can use the network. Node permissions and redaction are limited safeguards. Inspect code and data before granting access. Agent results can reach the selected model. See [the guide](EXTENSIONS.md) for limits and revocation.
+
+Estimated manual engineering and review effort is three to five developer days. Phase 13 is local. Suggested commit is `feat: register permission-scoped skills and local MCP workflows`.
+
+Next is Phase 14, advanced CLI and Telegram experience. Start by mapping task history, status, cancellation and resume to shared commands and testing that both interfaces enforce the same owner and workspace boundaries.

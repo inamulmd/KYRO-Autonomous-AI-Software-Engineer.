@@ -12,12 +12,15 @@
 | Git and task review | `modes/git/repository.ts`, `modes/git/review.ts`, `modes/git/cli.ts`, `modes/git/checkpoints.ts` | `modes/git/test-git.ts`, `modes/test-telegram.ts` |
 | Feature specifications | `modes/spec/generate.ts`, `modes/spec/specification.ts`, `modes/spec/execute.ts` | `modes/spec/test-specification.ts` |
 | Project memory | `modes/memory/store.ts`, `modes/memory/commands.ts`, `modes/task-store.ts` | `modes/memory/test-memory.ts`, `ai/test-providers.ts` |
+| Skills, plugins and local MCP | `modes/extensions/catalog.ts`, `modes/extensions/mcp.ts`, `modes/extensions/cli.ts`, `modes/agent/agent-tools.ts`, `modes/agent/tool-executor.ts` | `modes/extensions/test-extensions.ts` and [extension guide](EXTENSIONS.md) |
 | Coder and reviewer workflow | `modes/team/contract.ts`, `modes/team/delegate.ts`, `modes/team/coordinator.ts`, `modes/team/verify.ts`, `modes/team/cli.ts` | `modes/team/test-team.ts`, `npm.cmd run benchmark:team` |
 | Scheduling, workers and workspace locks | `modes/queue/store.ts`, `modes/queue/worker.ts`, `modes/queue/commands.ts`, `modes/task-store.ts`, `index.ts` | `modes/queue/test-queue.ts`, `modes/test-telegram.ts` |
 | Task recovery | `modes/task-store.ts` | `modes/test-recovery.ts` |
 | Application scaffolding | `modes/project/create.ts`, `modes/project/template.ts` | `modes/project/test-project.ts` |
 | Diagnosis and retesting | `modes/repair/repair.ts`, `modes/repair/checks.ts`, `modes/repair/diagnose.ts` | `modes/repair/test-repair.ts` |
 | Repository queries | `modes/repository/commands.ts`, `index.ts`, `syntax.ts` and `retrieve.ts` in the same directory | `modes/repository/test-repository.ts` |
+
+Agent skill reads can share paths and reference text with the selected provider. A granted workflow can send declared file contents to a local server after approval, and the Agent can share its observations with the provider. Keep credentials out of both. Protect the user grant file at `~/.kyro/extensions.json`.
 
 ## Follow a request
 

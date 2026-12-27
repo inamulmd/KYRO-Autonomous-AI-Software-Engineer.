@@ -13,6 +13,16 @@ program
   .description("Wake up KYRO")
   .action(runWakeup);
 
+program.command("extensions")
+  .description("Discover skills and review or run a local MCP workflow")
+  .argument("[action]","list, inspect, check or run","list")
+  .argument("[name]","Registered workflow name")
+  .option("--workspace <path>","Project directory",process.cwd())
+  .action(async (action,name,options)=>{
+    const {extensionsCLI}=await import("./modes/extensions/cli.js");
+    await extensionsCLI(action,name,options.workspace);
+  });
+
 program.command("team")
   .description("Implement and independently verify one module from kyro.team.json")
   .argument("<workspace>","Absolute path to a trusted project outside KYRO")

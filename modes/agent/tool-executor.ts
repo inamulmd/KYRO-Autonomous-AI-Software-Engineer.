@@ -2,7 +2,7 @@ import { contentDigest } from "./action-tracker.js";
 import { redact } from "../../ai/providers.js";
 import fs from "node:fs";
 import path from "node:path";
-import { homedir } from "node:os";
+import { catalog, prepareWorkflow, skills, skillText, type Workflow } from "../extensions/catalog.js";
 import { exec } from "node:child_process";
 import type { ShellResult } from "./types.js";
 
@@ -391,32 +391,30 @@ searchFiles(
       message: "Command queued. Waiting for user approval.",
     });
 }
-  skillRoots(): string[] {
-    const extra =
-      process.env.SKILLS_DIRS?.split(/[;]/)
-        .map((s) => s.trim())
-        .filter(Boolean) ?? [];
-    return [
-      ...extra,
-      path.join(homedir(), ".cursor/skills-cursor"),
-      path.join(homedir(), ".claude/skills"),
-    ];
+
+  private readonly pendingExtensions = new Map<string,ReturnType<typeof prepareWorkflow>>();
+
+  extensionTools() {
+    if (!this.config.tools.allowShellExecution) return [];
+    return catalog(this.config.codebasePath,true).workflows.filter(w=>
+      w.steps.every(s=>!this.excluded(s.file))).slice(0,8);
+  }
+
+  queueExtension(workflow:Workflow, toolCallId:string) {
+    if (!this.config.tools.allowShellExecution) throw new Error("Extension execution disabled");
+    for (const {file} of workflow.steps) this.resolveSafe(file);
+    const pending = prepareWorkflow(this.config.codebasePath,workflow.grant);
+    const toolName = workflow.grant.tool;
+    const action = this.tracker.log({
+      type:"tool_execute",path:toolName,status:"pending",
+      details:{command:pending.preview,toolName,toolCallId},
+    });
+    this.pendingExtensions.set(action.id,pending);
+    return JSON.stringify({status:"pending_approval",actionId:action.id});
   }
 
   listSkills(toolCallId: string): string {
-    const lines: string[] = [];
-    for (const root of this.skillRoots()) {
-      if (!fs.existsSync(root)) continue;
-      const walk = (dir: string) => {
-        for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
-          const full = path.join(dir, ent.name);
-          if (ent.isDirectory()) walk(full);
-          else if (ent.name === "SKILL.md") lines.push(full);
-        }
-      };
-      walk(root);
-    }
-    const out = lines.sort().join("\n");
+    const out = skills(this.config.codebasePath).join("\n");
     this.tracker.log({
       type: "code_analysis",
       path: "skills",
@@ -431,16 +429,8 @@ searchFiles(
   }
 
   readSkill(skillPath: string, toolCallId: string): string {
-    const abs = path.isAbsolute(skillPath)
-      ? path.normalize(skillPath)
-      : path.normalize(path.resolve(this.config.codebasePath, skillPath));
-    const allowed = this.skillRoots().some((root) => {
-      const r = path.resolve(root);
-      return path.basename(abs) === "SKILL.md" && abs.startsWith(r + path.sep) &&
-        fs.realpathSync(abs).startsWith(fs.realpathSync(r) + path.sep);
-    });
-    if (!allowed) throw new Error("read_skill: outside skill roots");
-    const text = fs.readFileSync(abs, "utf8");
+    const abs = path.resolve(this.config.codebasePath,skillPath);
+    const text = skillText(this.config.codebasePath,abs);
     this.tracker.log({
       type: "code_analysis",
       path: abs,
@@ -520,7 +510,14 @@ searchFiles(
       let evidence: string;
       if (action.type === "tool_execute") {
         this.resolveSafe(".");
-        shell = await this.runShell(action.details.command!, signal, shellMs);
+        if (action.path === "shell") {
+          shell = await this.runShell(action.details.command!, signal, shellMs);
+        } else {
+          const pending = this.pendingExtensions.get(id);
+          if (!pending || pending.preview!==action.details.command) throw new Error("Missing extension approval context");
+          const stdout = await pending.run(AbortSignal.any([signal,AbortSignal.timeout(shellMs)]));
+          shell = {command:action.path,stdout,stderr:"",exitCode:0};
+        }
         signal.throwIfAborted();
         if (shell.error || shell.exitCode !== 0) {
           throw new Error("Shell failed with exit code " + shell.exitCode);
@@ -542,6 +539,7 @@ searchFiles(
   }
 
   clearStaging(): void {
+    this.pendingExtensions.clear();
     this.overlay.clear();
     this.deleted.clear();
   }
