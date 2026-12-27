@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src data:; frame-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KYRO</title>
+<link rel="stylesheet" href="style.css">
+<script src="ui.js" defer></script>
+</head>
+<body>
+<aside>
+  <header class="brand"><svg viewBox="0 0 32 32" width="28" height="28" aria-hidden="true"><path fill="#b7a2ff" d="M2 4h7v11L21 3h9L7 27H2z"/><path fill="#70e4c7" d="m13 22 5-5 12 12h-10z"/></svg> KYRO</header>
+  <button id="open" title="Open workspace (Ctrl+O)"><i data-icon="folder"></i><span>Open workspace</span><i data-icon="switch"></i></button>
+  <nav>
+    <button id="overview"><i data-icon="home"></i>Overview</button>
+    <button id="history"><i data-icon="clock"></i>Task history</button>
+    <button id="memory"><i data-icon="layers"></i>Project memory</button>
+  </nav>
+  <div class="section">Explorer<button id="refresh" title="Refresh explorer" aria-label="Refresh explorer"><i data-icon="refresh"></i></button></div>
+  <div id="tree"><p>Open a folder to browse files.</p></div>
+  <button id="settings"><i data-icon="settings"></i>Settings</button>
+</aside>
+<main>
+  <header><i id="tabIcon" data-icon="home"></i><span id="tab">Overview</span><div id="tools"></div></header>
+  <article id="content"></article>
+  <section id="terminal" hidden>
+    <header><i data-icon="terminal"></i>Terminal <small>Single command</small><button id="hideTerminal" title="Hide terminal" aria-label="Hide terminal"><i data-icon="close"></i></button></header>
+    <pre id="log" aria-live="polite"></pre>
+    <form id="shell"><b>&gt;</b><input id="command" autocomplete="off" placeholder="Enter a command for review" aria-label="Terminal command"><button>Review</button></form>
+  </section>
+</main>
+<section class="agent">
+  <header><i data-icon="spark"></i>Agent <button id="reset" title="New conversation" aria-label="New conversation"><i data-icon="plus"></i></button></header>
+  <div id="messages"></div>
+  <div id="activity" aria-live="polite"></div>
+  <form id="composer">
+    <textarea rows="4" id="goal" placeholder="Describe a feature to build..." aria-label="Feature request" maxlength="4000"></textarea>
+    <div><select id="model" aria-label="Model"></select><button class="primary" id="send" title="Send request (Ctrl+Enter)" aria-label="Send request"><i data-icon="send"></i></button></div>
+  </form>
+  <small class="hint">Review required before changes run</small>
+</section>
+<footer><i data-icon="dot"></i><span id="status">Ready</span><button id="toggleTerminal"><i data-icon="terminal"></i>Terminal</button><span id="usage"></span><span id="location">No workspace</span></footer>
+<div id="error" role="alert" hidden></div>
+<template id="welcome">
+  <section class="welcome">
+    <svg class="art" viewBox="0 0 480 216" aria-hidden="true">
+      <defs>
+        <pattern id="dots" width="16" height="16" patternUnits="userSpaceOnUse"><circle cx="8" cy="8" r="1" fill="#48465d"/></pattern>
+        <radialGradient id="fade"><stop offset=".35" stop-color="white"/><stop offset="1" stop-color="black"/></radialGradient>
+        <mask id="mask"><ellipse cx="240" cy="110" rx="240" ry="109" fill="url(#fade)"/></mask>
+        <linearGradient id="edge"><stop stop-color="#6953c7"/><stop offset=".5" stop-color="#b599ff"/><stop offset="1" stop-color="#403086"/></linearGradient>
+        <linearGradient id="surface" x1="0" y1="0" x2=".75" y2="1"><stop stop-color="#bba3ff"/><stop offset=".7" stop-color="#7755e7"/><stop offset="1" stop-color="#5333ae"/></linearGradient>
+        <path id="slab" d="M-88 0 -4 -44Q0 -46 4 -44L88 0V9L4 53Q0 55 -4 53L-88 9Z"/>
+        <path id="plate" d="M-86 -3 -5 -45Q0 -48 5 -45L86 -3Q92 0 86 3L5 45Q0 48 -5 45L-86 3Q-92 0 -86 -3Z"/>
+      </defs>
+      <rect width="480" height="216" fill="url(#dots)" mask="url(#mask)"/>
+      <g transform="translate(240 75)" stroke-linejoin="round">
+        <g stroke="#554c80" stroke-dasharray="4 5" fill="none"><path d="M-177 -17 175 163M-177 163 175 -17M0 -74V133M-88 -28V98M88 -28V98"/></g>
+        <use href="#plate" y="77" stroke="#665498" stroke-dasharray="4 4" fill="none"/>
+        <use href="#slab" y="54" fill="#241c42" stroke="#7056c1"/><use href="#plate" y="54" fill="#35286a" stroke="#a28bff"/>
+        <use href="#slab" y="28" fill="url(#edge)" stroke="#9987ff"/><use href="#plate" y="28" fill="#5943a9" stroke="#c7aeff"/>
+        <use href="#slab" fill="url(#edge)" stroke="#b59aff"/><use href="#plate" fill="url(#surface)" stroke="#dacaff" stroke-width="1.5"/>
+        <g fill="none" stroke="white" stroke-width="4" stroke-linecap="round"><path d="m-19 -10 -20 10 20 10m38 -20 20 10 -20 10M11 -15 -11 15"/></g>
+        <g fill="#75e7ca"><circle cx="-131" cy="7" r="3"/><path d="M112 50h13m-6 -6v12" stroke="#75e7ca" stroke-width="2"/><circle cx="0" cy="132" r="3"/></g>
+      </g>
+    </svg>
+    <div class="eyebrow">KYRO WORKSPACE</div>
+    <h1>Open a project</h1>
+    <p>Choose a local folder to explore its code, plan a feature and review every change.</p>
+    <button id="cta" class="primary"><i data-icon="folder"></i>Open folder<kbd>Ctrl O</kbd></button>
+  </section>
+</template>
+</body>
+</html>

@@ -1,0 +1,10 @@
+{
+  "name": "kyro-desktop",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "main": "main.cjs",
+  "dependencies": {
+    "electron": "45.8.2"
+  }
+}

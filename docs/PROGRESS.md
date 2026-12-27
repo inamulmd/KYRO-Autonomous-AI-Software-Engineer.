@@ -1,6 +1,6 @@
 # KYRO engineering progress
 
-The latest milestone is [Phase 14](#phase-14--advanced-cli-and-telegram-experience). Phases 1B and 1C were pushed together as [1ba7296](https://github.com/inamulmd/KYRO-Autonomous-AI-Software-Engineer./commit/1ba72961e7d9b8c904ed9861c11d9af27acb1974). The GitHub main branch hash matched the local commit.
+The latest milestone is [Phase 15](#phase-15--desktop-application). Phases 1B and 1C were pushed together as [1ba7296](https://github.com/inamulmd/KYRO-Autonomous-AI-Software-Engineer./commit/1ba72961e7d9b8c904ed9861c11d9af27acb1974). The GitHub main branch hash matched the local commit.
 
 ## Milestone and objective
 
@@ -808,6 +808,45 @@ Telegram adds session workspace selection, direct Agent drafts, draft revision, 
 
 The monitor requires the same local user database and assumes a private chat ID matching the configured user ID. Anyone with access to that account can read its data. Chat selections and draft approvals are temporary. A checkpoint pause cannot suspend an in-flight command. Step reports can be inaccurate. The evidence covers recorded operations only.
 
-Estimated manual engineering and review effort is three to five developer days. Phase 14 is local. Suggested commit is `feat: monitor private Telegram tasks and review verified results from the CLI`.
+Estimated manual engineering and review effort is three to five developer days. Phase 14 was pushed to GitHub main as [63e836f](https://github.com/inamulmd/KYRO-Autonomous-AI-Software-Engineer./commit/63e836fca470ac9e07f4e75d7e6afea3b6a04ca9). The remote hash matched local HEAD.
 
-Phase 15 covers the desktop application. Start by comparing Electron and Tauri for Node integration, development complexity, Windows packaging, memory use and maintenance using the shared task view.
+## Phase 15 — Desktop application
+
+### Objective, problem and product value
+
+Bring repository browsing, feature requests, plan review, approval, verification and file review into a single developer window. Previously the operator had to move between the terminal, an editor and separate approval messages. The desktop shows the reviewed task alongside the current project and retains the same local journal.
+
+### Architecture and implementation
+
+The [framework decision](DESKTOP.md#desktop-framework-decision) compares Electron and Tauri. Electron runs a local renderer and native folder picker. A narrow preload API dispatches typed operations to the normal Node runtime. KYRO reuses the Planner's specification flow, Agent, model policies, approval timeouts, workspace locks and rollback checkpoints. Manual commands and editor saves use the same guarded tool executor. The renderer presents a plan, accepts revisions, shows diffs and displays test evidence, requests, tokens and estimated costs.
+
+### Files changed
+
+| Paths | Responsibilities |
+|---|---|
+| `package.json`, `desktop/package.json`, `desktop/package-lock.json` | Optional desktop installation, pinned Electron dependency, startup and test commands |
+| `desktop/start.ts`, `desktop/main.cjs`, `desktop/preload.cjs` | Launcher, window lifecycle, native selection, restricted bridge and hidden smoke check |
+| `desktop/worker.ts`, `desktop/controller.ts` | Node process, request validation, workspace access, planner, approvals and journal integration |
+| `desktop/index.html`, `desktop/style.css`, `desktop/ui.js` | Original desktop layout, editor, static preview, single-command terminal, feature conversation, task review and settings |
+| `desktop/test-desktop.ts` | Controller and renderer integration tests with real temporary workspaces |
+| `README.md`, `docs/DESKTOP.md`, `docs/REPOSITORY.md`, `docs/PROGRESS.md` | Usage, decision record, privacy boundaries, code map and milestone evidence |
+
+### Verification and acceptance
+
+`npm.cmd run desktop:install` installed 13 packages from the separate lockfile. `npm.cmd run typecheck` passed. `npm.cmd test` passed all 176 regression tests and `npm.cmd run test:browser` passed all three Chromium checks. `npm.cmd run test:desktop` passed both additional desktop tests. `npm.cmd run test:window` opened a hidden native Electron window on Windows and read a disposable sample file through the preload and worker.
+
+| Criterion | Status | Evidence |
+|---|---|---|
+| Open a repository and request a feature | PASS | The renderer selected a temporary project through a simulated picker, opened files and submitted a parcel total feature. The native smoke test used a separate sample folder. |
+| Inspect the proposed plan and approve modifications | PASS | The interface displayed the requirements and verification command before the first write. Individual reviews covered the implementation, test file and command. |
+| Run verification and review final changes from the desktop interface | PASS | Node executed the new acceptance test, the report recorded R1 passing and the user interface displayed the checkpoint diff. |
+| Reuse existing runtime and maintain approval boundaries | PASS | Tests exercised rejected commands, mismatched and duplicate decisions, stale saves, workspace scoping and sensitive path exclusions. |
+| Live provider, interactive native folder dialog, other operating systems and packaged installer | NOT TESTED | Feature tests used scripted inference in Chromium. The real Electron window and worker were exercised separately. |
+
+### Risks, effort, progress and next step
+
+The first release supports the existing Node specification workflow. The editor is plain text, the terminal accepts one reviewed command at a time and the static HTML preview isolates scripts. Approved commands can change the host. Changes already applied remain when a later step fails. Model-generated tests need human review. Running from the checkout requires a local Node installation. No signed distribution was built.
+
+Estimated manual engineering and review effort is six to ten developer days. Phase 15 is verified against the Windows development checks above. The milestone commit is `feat: build a KYRO desktop workspace for reviewed features and verified changes`.
+
+Phase 16 covers production engineering. Start with a clean Windows first-run check for runtime availability, installation, model configuration and startup diagnostics before packaging.

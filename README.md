@@ -1,11 +1,12 @@
 # KYRO
 
-A local TypeScript AI coding assistant with CLI and Telegram interfaces. It supports OpenRouter, Google Gemini, Groq and local Ollama, an Agent with file/shell tools, and a Planner that breaks a goal into dependent steps and executes them with approval for staged changes.
+A local TypeScript AI coding assistant with desktop, CLI and Telegram interfaces. It supports OpenRouter, Google Gemini, Groq and local Ollama, an Agent with file/shell tools, and a Planner that breaks a goal into dependent steps and executes them with approval for staged changes.
 
 > **Status:** Early MVP / active development. Core flows have been exercised locally, but this is not a production-hardened or sandboxed code-execution service.
 
 ## Features
 
+- **Desktop** opens a workspace in a native window with an editor, Agent panel, plan review, approved commands and test results. [Launch KYRO Desktop](#kyro-desktop).
 - **CLI and Telegram** share task progress and recorded checks. [Follow a Telegram task in a second terminal](#follow-a-telegram-task-from-the-cli).
 - **Skills and plugins** let you add project or global references and run reviewed MCP workflows. Try the [package health example](docs/EXTENSIONS.md) without an API key.
 - **Team verification** lets a coding agent propose a module change and an independent reviewer suggest edge cases. See [the team guide](#verify-a-change-with-a-coder-and-reviewer).
@@ -122,6 +123,21 @@ Example:
 Use `/cancel <plan ID>` to stop a pending or running plan. Plan and action approvals expire after five minutes. Use a private chat. Telegram receives the action details, including file contents for review. Large proposals are attached as text documents. Use the local CLI for private work.
 
 The bot first displays the proposed plan. Approving the plan starts execution; individual staged actions are shown with **Approve actions** and **Reject actions** buttons. Keep the terminal running while using the bot. The Agent and shell commands run on the machine hosting the Node.js process, not inside Telegram.
+
+## KYRO Desktop
+
+From the checkout with the root dependencies installed, run the optional desktop installation once. Then open the app with or without a trusted project path.
+
+```powershell
+npm.cmd run desktop:install
+npm.cmd run desktop
+```
+
+To start in a specific folder, use `npm.cmd run desktop -- "E:\Projects\Example"`. Set up an eligible free provider or local model for feature requests. The editor and terminal work offline.
+
+Use **Open folder** to select a local Node.js project. Describe a feature and an observable check in the Agent panel. Read the proposed requirements, files and test command. Send a revision or approve the plan. Review each action separately, including the Node test command. Open a changed file from the report to see its diff.
+
+See the [desktop guide](docs/DESKTOP.md) for the workflow, model and privacy settings, framework comparison, and current limits. The desktop is a development build. These optional dependencies are separate from the CLI and Telegram installation.
 
 ## Follow a Telegram task from the CLI
 
