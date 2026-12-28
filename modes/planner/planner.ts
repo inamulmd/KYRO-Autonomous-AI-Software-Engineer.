@@ -1,5 +1,5 @@
 import type { Revision } from "../spec/generate.js";
-import { specificationSchema, stepsFor, trace, type Specification } from "../spec/specification.js";
+import { specificationSchema, stepsFor, trace, verifiedTarget, type Specification } from "../spec/specification.js";
 import type { Recovery, TaskStore } from "../task-store.js";
 import { redact } from "../../ai/providers.js";
 import { RoutingSession, modelGateway } from "../../ai/model-gateway.js";
@@ -9,6 +9,55 @@ import type { Plan, PlanStep } from "./types.js";
 import type { Approval, RunOptions } from "../agent/agent.js";
 
 import path from "node:path";
+
+export function canRetrySpecification(record:ReturnType<TaskStore["inspect"]>){
+  const {data,status}=record;
+  const spec=data.specification;
+  if(status!=="failed" || data.kind!=="plan" || !spec || data.policy || data.readOnly || spec.artifacts)return false;
+  const failed=data.steps.find(step=>step.status==="failed");
+  if(!failed || failed.id==="CHECK")return false;
+  // A retry starts a new plan. Only previously verified file contents may
+  // carry over. Never replay a command, rejected mutation or old approval.
+  const timeout=failed.error==="Approval timed out";
+  if(!data.actions.every(a=>{
+    if(a.type==="code_analysis")return a.status==="executed";
+    const targets=spec.tasks.find(t=>t.id===a.stepId)?.files ?? (a.stepId==="TESTS"?[spec.testFile]:[]);
+    if(!targets.includes(a.path) || !["file_create","file_modify"].includes(a.type))return false;
+    if(timeout && a.stepId===failed.id && a.status==="expired" && !a.userApproved)return true;
+    return a.status==="executed" && !!a.userApproved && !!a.contentHash;
+  }))return false;
+  if(timeout)return data.actions.some(a=>a.status==="expired");
+  if(failed.error?.startsWith("create_file: already exists: "))return true;
+  const last=data.history.at(-1);
+  if(failed.error==="configuration" && last?.event==="failure" && last.httpStatus===400 &&
+      last.provider==="gemini" && data.actions.some(a=>a.stepId===failed.id))return true;
+  if(!failed.error?.startsWith("Routing paused") || last?.event!=="paused")return false;
+  if(last.reason==="invalid-output"){
+    const failure=data.history.at(-2);
+    return failure?.event==="failure" && failure.reason==="invalid-output" && failure.outputIssue!=="blocked";
+  }
+  return ["timeout","network","overload","provider-down","cooldown","rate-limit"].includes(last.reason ?? "");
+}
+
+function restrictToSavedPlan(data:Recovery["data"],routing:RoutingSession){
+  routing.localLocked ||= data.localLocked;
+  routing.permittedProviders=data.providers.filter(p=>routing.permittedProviders?.includes(p) ?? true);
+  if(data.permittedModels){
+    routing.permittedModels=data.permittedModels.filter(m=>routing.permittedModels?.some(
+      allowed=>allowed.id===m.id && allowed.provider===m.provider) ?? true);
+  }
+  routing.restoreCooldowns(data.cooldowns);
+}
+
+export function canPlanFix({data,status}:ReturnType<TaskStore["inspect"]>){
+  const spec=data.specification;
+  return !!spec && data.kind==="plan" && !data.policy && !data.readOnly && status==="failed" &&
+    spec.revision<6 && data.steps.some(s=>s.id==="CHECK" && s.status==="failed") &&
+    data.actions.some(a=>a.stepId==="CHECK" && a.type==="tool_execute" && a.userApproved &&
+      (a.status==="failed" || a.status==="executed")) &&
+    (!!spec.testHash || data.actions.some(a=>a.stepId==="TESTS" && a.path===spec.testFile &&
+      a.userApproved && verifiedTarget(a) && a.contentHash));
+}
 
 export class Planner {
   onStep?: (number:number,total:number,description:string)=>void;
@@ -62,10 +111,30 @@ export class Planner {
     return plan;
   }
 
-  async createSpecification(goal:string,routing:RoutingSession,signal?:AbortSignal) {
+  retrySpecification(id:string,routing:RoutingSession){
+    const saved=this.store?.inspect(this.owner,id);
+    if(!saved || !canRetrySpecification(saved) || saved.data.identity!==routing.workspace)
+      throw Error("This plan is not available for retry in this project.");
+    const {data}=saved;
+    restrictToSavedPlan(data,routing);
+    const eligible=routing.gateway.config.models.filter(m=>m.tools && routing.gateway.eligible(m,routing.workspace,routing));
+    if(!eligible.length)throw Error("No eligible model matches the original plan permissions. Check the model selector and project access.");
+    const next=Math.min(...eligible.map(m=>routing.gateway.resetAt(m)));
+    if(next>routing.gateway.now())throw Error("Models are cooling down. Retry after "+new Date(next).toLocaleString()+".");
+    const spec=data.specification!;
+    const hashes=new Map(spec.reuse?.map(f=>[f.path,f.hash]));
+    for(const action of data.actions){
+      if(verifiedTarget(action) && action.contentHash)hashes.set(action.path,action.contentHash);
+    }
+    if(!hashes.size)return this.registerSpecification(data.goal,spec,routing);
+    const reuse=Array.from(hashes,([path,hash])=>({path,hash}));
+    return this.registerSpecification(data.goal,specificationSchema.parse({...spec,reuse}),routing);
+  }
+
+  async createSpecification(goal:string,routing:RoutingSession,signal?:AbortSignal,conversation?:{role:string;text:string}[]) {
     const memory=this.store?.memory.context(this.owner,routing.workspace,goal) ?? "";
     const {generateSpecification}=await import("../spec/generate.js");
-    const spec=await generateSpecification(goal,routing,memory,undefined,signal);
+    const spec=await generateSpecification(goal,routing,memory,undefined,signal,conversation);
     signal?.throwIfAborted();
     return this.registerSpecification(goal.trim(),spec,routing);
   }
@@ -86,8 +155,7 @@ export class Planner {
       const data=saved.data;
       goal=data.goal;
       if (data.policy) await routing.useProfile(data.policy.name,undefined,data.policy);
-      routing.localLocked ||= data.localLocked;
-      routing.permittedProviders=data.providers.filter(provider=>routing.permittedProviders?.includes(provider) ?? true);
+      restrictToSavedPlan(data,routing);
       const approvedTests=data.actions.filter(a=>a.stepId==="TESTS" && a.status==="executed" && a.userApproved &&
         a.path===saved.data.specification!.testFile && a.contentHash).at(-1);
       revision={id,feedback,specification:saved.data.specification,testHash:approvedTests?.contentHash,
@@ -187,7 +255,9 @@ export class Planner {
         const result = plan.specification && executeSpec
           ? await executeSpec(plan.specification,step,task,completed,pending)
           : await executePlannerStep(step,plan.goal,completed,task.approve,workspacePath,task,pending);
-        if (completed.length + 1 === plan.steps.length) task.verify(plan.goal);
+        if (completed.length + 1 === plan.steps.length) {
+          task.verify(plan.goal,task.tracker.getActions(),plan.specification?.tasks.flatMap(t=>t.files));
+        }
         return result;
       } finally {
         plan.actions = task.tracker.getActions();

@@ -31,16 +31,40 @@
   </section>
 </main>
 <section class="agent">
-  <header><i data-icon="spark"></i>Agent <button id="reset" title="New conversation" aria-label="New conversation"><i data-icon="plus"></i></button></header>
-  <div id="messages"></div>
+  <header><i data-icon="spark"></i>Agent
+    <select id="intent" aria-label="Request mode" title="Choose Ask or Plan. The model selector below controls fallback.">
+      <option value="auto">Ask or plan</option>
+      <option value="ask">Ask</option>
+      <option value="plan">Plan</option>
+    </select>
+    <button id="reset" title="New chat" aria-label="New chat"><i data-icon="plus"></i>New chat</button></header>
+  <div id="chats" hidden>
+    <select id="threads" aria-label="Project chats" title="Resume a chat for this project"></select>
+    <button id="deleteChat" title="Delete chat" aria-label="Delete chat"><i data-icon="close"></i></button>
+  </div>
+  <button id="access" hidden>Allow saved providers</button>
+  <div id="messages" role="log" aria-live="polite"></div>
   <div id="activity" aria-live="polite"></div>
   <form id="composer">
-    <textarea rows="4" id="goal" placeholder="Describe a feature to build..." aria-label="Feature request" maxlength="4000"></textarea>
+    <textarea rows="4" id="goal" placeholder="Ask about this project or describe a feature..." aria-label="Project question or feature request" maxlength="4000"></textarea>
     <div><select id="model" aria-label="Model"></select><button class="primary" id="send" title="Send request (Ctrl+Enter)" aria-label="Send request"><i data-icon="send"></i></button></div>
   </form>
-  <small class="hint">Review required before changes run</small>
+  <small class="hint"><span>Review required before changes run</span><button id="unpin" type="button" hidden>Use Auto</button></small>
 </section>
 <footer><i data-icon="dot"></i><span id="status">Ready</span><button id="toggleTerminal"><i data-icon="terminal"></i>Terminal</button><span id="usage"></span><span id="location">No workspace</span></footer>
+<dialog id="actionReview" aria-labelledby="reviewTitle">
+  <div class="review-heading">
+    <i data-icon="spark"></i><h2 id="reviewTitle">Approval required</h2>
+    <span id="reviewTime" role="timer"></span>
+  </div>
+  <p id="reviewScope"></p>
+  <div id="reviewPreview" tabindex="0" aria-label="Proposed changes or command" autofocus></div>
+  <div class="review-buttons">
+    <button id="reviewLater" type="button">Review later</button>
+    <button id="reviewReject" type="button" class="outline">Reject</button>
+    <button id="reviewAccept" type="button" class="primary">Approve actions</button>
+  </div>
+</dialog>
 <div id="error" role="alert" hidden></div>
 <template id="welcome">
   <section class="welcome">

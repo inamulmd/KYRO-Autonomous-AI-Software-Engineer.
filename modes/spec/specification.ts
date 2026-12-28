@@ -55,9 +55,28 @@ export const specificationSchema=draftSchema.extend({
   revision:z.number().int().min(1).max(6), parent:z.string().regex(/^plan_[\da-f-]{36}$/).nullable(),
   feedback:line.nullable(), artifacts:z.boolean(),
   testHash:z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  // Local evidence only. draftSchema excludes this field from model output.
+  reuse:z.array(z.object({path:file,hash:z.string().regex(/^[a-f0-9]{64}$/)})).max(51).optional(),
 }).refine(validGraph,"Check dependencies, distinct files and requirement coverage")
+  .refine(spec=>!spec.reuse || (new Set(spec.reuse.map(f=>f.path)).size===spec.reuse.length &&
+    spec.reuse.every(f=>f.path===spec.testFile || spec.tasks.some(t=>t.files.includes(f.path)))),"Invalid reuse targets")
   .refine(spec=>redact(JSON.stringify(spec))===JSON.stringify(spec),"Sensitive specification");
 export type Specification=z.infer<typeof specificationSchema>;
+
+// Advisory only. A library task or a change to an existing interface can be intentional.
+export function interfaceGap(goal:string,spec:Specification){
+  if(spec.testHash || !/\b(create|build|make|generate|develop|implement)\b/i.test(goal))return;
+  const promise=[goal,spec.product,spec.design].join(" ");
+  const work=spec.tasks.map(t=>[t.description,...t.files].join(" ")).join(" ");
+  const checks=spec.requirements.map(r=>r.description+" "+r.acceptance).join(" ");
+  if(/\b(cli|command[- ]line)\b/i.test(promise)){
+    const command=/\b(cli|command[- ]line|commands?|argv|stdout|terminal|subcommands?|node [\w./-]+\.[cm]?js)\b/i;
+    if(!command.test(work) || !command.test(checks))return "CLI";
+  }else if(/\b(web ?site|web ?app|browser app)\b/i.test(promise)){
+    const page=/\b(browser|website|page|web|html|frontend|ui|form|renders?|buttons?|clicks?|screen|display\w*)\b/i;
+    if(!page.test(work) || !page.test(checks))return "website";
+  }
+}
 
 export function checkCommand(spec:Specification) {
   return "node --test --test-reporter=tap "+spec.testFile;
@@ -90,20 +109,25 @@ export function artifacts(spec:Specification):Record<string,string> {
 
 export function review(spec:Specification) {
   return ["Specification revision "+spec.revision+(spec.parent ? " | previous "+spec.parent : ""),
+    ...(spec.reuse?.length ? ["Verify and reuse unchanged files: "+spec.reuse.map(f=>f.path).join(", ")] : []),
     ...(spec.feedback ? ["Feedback\n"+spec.feedback] : []),...Object.values(artifacts(spec)),
     spec.artifacts ? "Create "+documents.join(", ")+" after approval." : "No Markdown files requested."].join("\n\n");
 }
 
 type Progress={id:string;status:string;result?:string|undefined;error?:string|undefined};
-type Evidence={stepId?:string|undefined;type:string;status:string;path:string;evidence?:string|undefined};
+type Evidence={stepId?:string|undefined;type:string;status:string;path:string;evidence?:string|undefined;contentHash?:string|undefined};
+export function verifiedTarget(a:Evidence){
+  return a.status==="executed" && (a.type==="file_create" || a.type==="file_modify" ||
+    (a.type==="code_analysis" && !!a.contentHash));
+}
 export function trace(spec:Specification,steps:readonly Progress[],actions:readonly Evidence[]) {
   const step=(id:string)=>steps.find(s=>s.id===id);
   const check=step("CHECK");
   return spec.requirements.map(r=>{
     const tasks=spec.tasks.filter(t=>t.requirements.includes(r.id));
     const lines=tasks.map(t=>{
-      const files=actions.filter(a=>a.stepId===t.id && a.status==="executed" && t.files.includes(a.path) &&
-        (a.type==="file_create" || a.type==="file_modify")).map(a=>a.path+" ("+a.evidence+")");
+      const files=actions.filter(a=>a.stepId===t.id && t.files.includes(a.path) && verifiedTarget(a))
+        .map(a=>a.path+" ("+a.evidence+")");
       return t.id+" "+step(t.id)?.status+" | "+(files.join(", ") || "awaiting "+t.files.join(", "));
     });
     return [r.id+" "+r.description,r.acceptance,...lines,

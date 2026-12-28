@@ -4,7 +4,7 @@
 
 | Work | Start here | Check with |
 |---|---|---|
-| Desktop window, local runtime bridge and desktop workflow | `desktop/start.ts`, `desktop/main.cjs`, `desktop/preload.cjs`, `desktop/worker.ts`, `desktop/controller.ts`, `desktop/index.html`, `desktop/ui.js`, `desktop/style.css` | `npm.cmd run test:desktop`, `npm.cmd run test:window`, [guide](DESKTOP.md) |
+| Desktop window, local runtime bridge and desktop workflow | `desktop/start.ts`, `desktop/main.cjs`, `desktop/preload.cjs`, `desktop/worker.ts`, `desktop/controller.ts`, `desktop/chats.ts`, `desktop/questions.ts`, `desktop/preview.ts`, `desktop/serve.cjs`, `desktop/site-view.cjs`, `desktop/routes.ts`, `desktop/provider-check.ts`, `desktop/vault.cjs`, `desktop/index.html`, `desktop/ui.js`, `desktop/style.css` | `npm.cmd run test:desktop`, `npm.cmd run test:window`, [guide](DESKTOP.md) |
 | Private Telegram task monitoring, operator pause and CLI goal mode | `modes/task-view.ts`, `modes/task-pause.ts`, `modes/telegram.ts`, `modes/cli.ts`, `index.ts`, `modes/planner/planner.ts` | `modes/test-interfaces.ts`, `modes/test-telegram.ts` |
 | Startup and command routing | `index.ts`, `tui/wakeup.ts`, `modes/cli.ts`, `modes/telegram.ts` | `modes/test-telegram.ts` and local CLI |
 | Task profiles, adaptive ranking and spending | `ai/model-pool.ts`, `ai/task-routing.ts`, `ai/model-gateway.ts`, `modes/task-store.ts` | `ai/test-task-routing.ts`, `ai/test-providers.ts`, `modes/test-recovery.ts` |

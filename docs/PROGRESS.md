@@ -849,4 +849,53 @@ The first release supports the existing Node specification workflow. The editor 
 
 Estimated manual engineering and review effort is six to ten developer days. Phase 15 is verified against the Windows development checks above. The milestone commit is `feat: build a KYRO desktop workspace for reviewed features and verified changes`.
 
+### Desktop follow-up for provider settings
+
+The Windows launcher now shows the application window during normal startup and tells the operator when it is running. [Providers and models](DESKTOP.md#providers-and-models) manages an encrypted list of free routes per workspace. A model can have its own key or reuse another key at the same company. The Agent displays automatic switches and warns when a task is pinned to one model.
+
+The Windows smoke check saved, decrypted and removed a synthetic key. Four desktop tests covered workspace isolation, failed writes, unreadable storage, ordering, key selection, shared limits and the reviewed feature workflow. A simulated request moved from one OpenRouter model to another after a model-specific limit and then to Groq after a shared quota error. No live provider or billing check was performed. Type checking, all 176 regression tests and the three browser tests passed.
+
+### Desktop follow-up for Agent responses
+
+The Agent now distinguishes read-only questions from requests for a feature specification. Structure questions use the local repository index. Other questions use plain text with bounded project excerpts. The Agent retains failures in the conversation and identifies any local summary supplied after a failed model request. A renderer test exercises two structure requests, a simulated provider failure, a successful answer and a failed feature plan. A gateway test checks that plain-text eligibility is limited to read-only questions.
+
+### Desktop follow-up for website previews
+
+The Agent detects local website launch requests before model routing. The operator approves the launch in the selected workspace. A separate Node child serves the project on loopback and a sandboxed Electron view displays it. Leaving the preview stops the child. The native window check exercised the actual composer, approval, JavaScript rendering, bridge isolation and Stop action. A temporary copy of a Vite 8 project also started through the launcher and rendered two canvases in headless Chromium.
+
+### Shared provider settings and project chats
+
+Desktop imports earlier per-folder settings into an encrypted model list. Each model can store several keys with one preferred slot, and each folder has separate cloud permissions. A shared limit still pauses the provider. The Agent restores the current chat and model when a project reopens and offers a chat picker, deletion and New chat. Tests exercise provider migration, key selection, revocation and conversation isolation after a project switch and controller restart.
+
+### Desktop follow-up for failed execution
+
+Execution reports prioritize the step that failed and expose the recorded model failure sequence. A transient routing failure before any recorded actions can reopen the saved specification for fresh approval. An approved Auto request can also retry a previously failed route once when its cooldown has elapsed during failover. Tests cover the attempt limit, quota exclusions, workspace isolation and reopening a plan without generating it again.
+
+### Desktop fallback between saved keys
+
+The router tries the selected key first and can retry inference with another saved key on the same model. Auto can then move to other models and providers. Pinned chats stay on their model. A successful backup becomes the first choice for subsequent turns of the task. Tests cover request order, key redaction, the interactive deadline, shared quota handling, retry delays and the pinned chat notice.
+
+### Desktop timeouts and diagnostics
+
+Ask and Plan now allow up to 120 seconds when several saved keys are eligible, with the usual per-request limits and cancellation. Failures in chat, Recent routing and execution reports can distinguish a local time limit from an HTTP error and show elapsed time. These diagnostics exclude provider response bodies and credential values.
+
+### Desktop model editing and key checks
+
+Settings can change a model ID while preserving its key order and can replace only the selected key. Test key checks provider metadata with a saved or newly entered credential. The worker returns a short result and timing. Tests cover rejected credentials, a missing model, restricted workspaces, stale settings, backup keys and saving edits after a check.
+
+### Desktop approval delivery and recovery
+
+When an action is ready, the worker notifies the desktop window. The review dialog shows the proposed changes or command and remaining time. Periodic checks remain in place, and reloading the renderer reconnects to pending approval in the live worker. An expired first write with only read-only analysis can reopen the saved specification for fresh approval. Tests cover native delivery, rejection, reloading, closing and reopening the dialog, and retry eligibility.
+
+### Desktop recovery for invalid tool responses
+
+An approved file step can retry an invalid first tool response once on the same model and key, requesting a complete response without streaming. The runtime validates the tool name, arguments and file destination before staging. Reports record the failure category without the raw model output. A pinned plan with an invalid first response and no actions can be reviewed again within the original permissions. Offline tests cover incomplete streams, fresh approval, a second invalid proposal and an out-of-scope file.
+
 Phase 16 covers production engineering. Start with a clean Windows first-run check for runtime availability, installation, model configuration and startup diagnostics before packaging.
+
+
+### Desktop file recovery and Gemini tool calls
+
+Reviewed file steps now compare the proposed content with the workspace and stop after every target is verified. Matching files stay untouched. Existing files with changes require a replacement diff and approval. Eligible retry plans recheck saved file hashes and continue remaining work under the original provider permissions.
+
+Gemini tool turns use complete responses. Only the same model and key receive the matching tool signatures during a step. Offline checks exercise parallel calls, switching keys, cross-provider fallback and signed follow-ups. The desktop report explains blocked steps, warns about missing app interfaces during planning and offers a reviewed correction after failed checks with the approved tests preserved.

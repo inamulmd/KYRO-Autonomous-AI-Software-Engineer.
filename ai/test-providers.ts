@@ -44,7 +44,13 @@ function setup(t:TestContext, options:Partial<PoolInput> = {}) {
   return {root,gateway,session,advance:(ms:number)=>{now+=ms;}};
 }
 
-function stream(write=false, incomplete=false) {
+function geminiReply(calls:object[]=[]){
+  const message=calls.length?{role:"assistant",content:null,tool_calls:calls}:{role:"assistant",content:"Verified."};
+  return Response.json({id:"test",model:gemini.id,object:"chat.completion",created:1,
+    choices:[{index:0,message,finish_reason:calls.length?"tool_calls":"stop"}]});
+}
+
+function stream(write=false, incomplete=false, complete=false) {
   const chunk = (delta:object, finish_reason:string|null=null) =>
     "data: "+JSON.stringify({id:"test",model:"stub",object:"chat.completion.chunk",created:1,
       choices:[{index:0,delta,finish_reason}]})+"\n\n";
@@ -52,6 +58,8 @@ function stream(write=false, incomplete=false) {
     {index:0,id:"write",type:"function",function:{name:"create_file",arguments:JSON.stringify({path:"done.txt",content:"KYRO"})}},
     {index:1,id:"shell",type:"function",function:{name:"execute_shell",arguments:JSON.stringify({command:"echo once >> count.txt"})}},
   ];
+  if(complete)return geminiReply(write?tool_calls.map((c,i)=>i===0?
+    {...c,extra_content:{google:{thought_signature:"local-signature"}}}:c):[]);
   const content = write ? chunk({role:"assistant",tool_calls})+chunk({},incomplete?"length":"tool_calls")
     : chunk({role:"assistant",content:"Verified."})+chunk({},"stop");
   return new Response(content+"data: [DONE]\n\n",{headers:{"content-type":"text/event-stream",
@@ -202,7 +210,7 @@ test("25 incomplete streamed tools are discarded before switching providers",asy
   const {session,root}=setup(t,{models:[primary,gemini]});
   const {planner,plan}=fixture();
   let n=0, approvals=0;
-  t.mock.method(globalThis,"fetch",async()=>{n++;return stream(n<=2,n===1);});
+  t.mock.method(globalThis,"fetch",async()=>{n++;return stream(n<=2,n===1,n>1);});
   const result=await planner.runPlan(plan.id,async()=>{approvals++;return true;},root,{routing:session});
   assert.equal(result.status,"completed",JSON.stringify([result.steps,session.history]));
   assert.equal(approvals,1);
@@ -261,15 +269,14 @@ test("direct Gemini to Groq handoff redacts credentials from actual HTTP payload
     if (payloads.length===2) return failure(429,"quota per project exceeded");
     if (payloads.length===3) return stream();
     const call={index:0,id:"read",type:"function",function:{name:"read_file",arguments:'{"path":"notes.txt"}'}};
-    const chunk=(delta:object,finish_reason:string|null)=>"data: "+JSON.stringify({id:"one",model:"gemini",
-      object:"chat.completion.chunk",created:1,choices:[{index:0,delta,finish_reason}]})+"\n\n";
-    return new Response(chunk({role:"assistant",tool_calls:[call]},null)+chunk({},"tool_calls")+"data: [DONE]\n\n",
-      {headers:{"content-type":"text/event-stream"}});
+    return geminiReply([{...call,extra_content:{google:{thought_signature:"opaque-gemini-only"}}}]);
   });
   const result=await planner.runPlan(plan.id,async()=>assert.fail(),root,{routing:session});
   assert.equal(result.status,"completed",JSON.stringify([result.steps,session.history]));
   assert.equal(session.active,groq.id);
   assert.equal(payloads.length,3);
+  assert.match(payloads[1]!,/opaque-gemini-only/);
+  assert.doesNotMatch(payloads[2]!,/opaque-gemini-only|thought_signature/);
   assert.match(payloads[2]!,/REDACTED/);
   assert.doesNotMatch(JSON.stringify(result),/dummy-/);
   assert.doesNotMatch(payloads.join(""),/dummy-/);
@@ -445,9 +452,15 @@ test("Phase 10 replays one prepared workflow independently and after a quota fai
     if (fail && body.model===primary.id) return failure(429,"account quota exhausted");
     if (body.messages.some((m:{role:string})=>m.role==="tool")) {
       assert.match(String(init.body),/Verified 4 bytes/);
-      return stream();
+      if(body.model===gemini.id){
+        assert.ok(!body.stream);
+        const calls=body.messages.find((m:{role:string})=>m.role==="assistant").tool_calls;
+        assert.equal(calls[0].extra_content.google.thought_signature,"local-signature");
+        assert.equal(calls[1].extra_content,undefined);
+      }
+      return stream(false,false,body.model===gemini.id);
     }
-    return stream(true);
+    return stream(true,false,body.model===gemini.id);
   });
   for (const [name,expected] of [
     ["first",[primary.id,primary.id]],["second",[gemini.id,gemini.id]],["both",[primary.id,gemini.id,gemini.id]],
@@ -492,4 +505,81 @@ test("Ollama structured repair checks completion without requiring unrelated too
   await session.request({...request,purpose:"debug",structured:true},resolveModel);
   await assert.rejects(session.request({...request,purpose:"debug"},resolveModel),RoutingPaused);
   assert.equal(probes,1);
+});
+
+test("read-only desktop questions can use plain text without relaxing plan or tool requirements",async t=>{
+  const {session}=setup(t,{models:[{...primary,tools:false,structured:false}]});
+  const ask={...request,purpose:"inspect" as const,plainText:true};
+  assert.equal(await session.request(ask,async attempt=>attempt.requiresTools),false);
+  await assert.rejects(session.request({...ask,purpose:"plan"},async()=>true),RoutingPaused);
+  await assert.rejects(session.request({...ask,purpose:"code"},async()=>true),RoutingPaused);
+  await assert.rejects(session.request({...ask,structured:true},async()=>true),RoutingPaused);
+  await assert.rejects(session.request({...ask,plainText:false},async()=>true),RoutingPaused);
+});
+
+test("approved Auto execution may retry one recovered transient route within the original attempt limit",async t=>{
+  for(const [limit,reason,expected] of [[3,"timeout",3],[2,"timeout",2],[3,"daily-quota",2]] as const){
+    const {session,advance}=setup(t,{models:[primary,gemini],maxAttempts:limit});
+    session.hooks.retryRecovered=true;
+    let checks=0;
+    const seen:string[]=[];
+    const run=session.request({...request,checkBeforeResume:()=>{checks++;}},async({model})=>{
+      seen.push(model.id);
+      if(seen.length===1)throw new ModelFailure(reason,100);
+      advance(200);
+      if(seen.length===2)throw new ModelFailure("overload");
+      return model.id;
+    });
+    if(expected===3)assert.equal(await run,primary.id);
+    else await assert.rejects(run,RoutingPaused);
+    assert.equal(session.requests,expected);
+    assert.deepEqual(seen,[primary.id,gemini.id,primary.id].slice(0,expected));
+    assert.equal(checks,expected-2);
+  }
+});
+
+test("Gemini calculator round trips its signed call without leaking it in user output",async t=>{
+  const {session}=setup(t,{models:[gemini]});
+  const {askAI}=await import("./chat.js");
+  const sent:string[]=[],output:string[]=[];
+  t.mock.method(globalThis,"fetch",async (_url:string,init:RequestInit)=>{
+    sent.push(String(init.body));
+    if(sent.length===1)return geminiReply([{id:"calc",type:"function",
+      function:{name:"calculator",arguments:JSON.stringify({expression:"345 * 6"})},
+      extra_content:{google:{thought_signature:"calc-opaque-value"}}}]);
+    return geminiReply();
+  });
+  await askAI([{role:"user",content:"Calculate 345 * 6"}],session,line=>output.push(line));
+  assert.equal(sent.length,2);
+  assert.match(sent[1]!,/2070/);
+  assert.match(sent[1]!,/calc-opaque-value/);
+  assert.deepEqual(output,["Verified."]);
+  assert.doesNotMatch(JSON.stringify(session.history),/calc-opaque-value/);
+});
+
+test("a backup Gemini key receives the observation without the other key's signature",async t=>{
+  const {session,root,gateway}=setup(t,{models:[gemini]});
+  const {bindModelKeys}=await import("./providers.js");
+  const release=bindModelKeys(gateway.config.models[0]!,["gem-slot-one","gem-slot-two"],0);
+  t.after(release);
+  const planner=new Planner(),goal="Read notes.txt";
+  const plan=planner.createPlanFromSteps(goal,[{id:"first",description:goal,dependencies:[]}]);
+  fs.writeFileSync(path.join(root,"notes.txt"),"observation-31");
+  const payloads:string[]=[],auth:(string|null)[]=[];
+  t.mock.method(globalThis,"fetch",async (_url:string,init:RequestInit)=>{
+    payloads.push(String(init.body));
+    auth.push(new Headers(init.headers).get("authorization"));
+    if(payloads.length===1)return geminiReply([{id:"read",type:"function",
+      function:{name:"read_file",arguments:JSON.stringify({path:"notes.txt"})},
+      extra_content:{google:{thought_signature:"private-to-slot-one"}}}]);
+    if(payloads.length===2)return Response.json({error:{message:"temporary overload"}},{status:503});
+    return geminiReply();
+  });
+  const result=await planner.runPlan(plan.id,async()=>assert.fail(),root,{routing:session});
+  assert.equal(result.status,"completed",JSON.stringify(result.steps));
+  assert.deepEqual(auth,["Bearer gem-slot-one","Bearer gem-slot-one","Bearer gem-slot-two"]);
+  assert.match(payloads[1]!,/private-to-slot-one/);
+  assert.doesNotMatch(payloads[2]!,/private-to-slot-one|tool_call_id|thought_signature/);
+  assert.match(payloads[2]!,/observation-31/);
+  assert.equal(result.actions?.length,1);
 });

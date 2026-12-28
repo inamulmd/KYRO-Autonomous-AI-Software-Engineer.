@@ -3,6 +3,7 @@ import { createOpenRouter } from "@openrouter/ai-sdk-provider";
 import { createOpenAI } from "@ai-sdk/openai";
 import type { LanguageModel } from "ai";
 import type { Attempt } from "./model-gateway.js";
+import type { GeminiTools } from "./gemini-tools.js";
 import { isFree, priced } from "./model-pool.js";
 import { ModelFailure } from "./model-errors.js";
 import { credential, redact, registry } from "./providers.js";
@@ -24,13 +25,13 @@ async function checkLocal({model, signal, purpose, requiresTools}: Attempt) {
   }
 }
 
-export async function resolveModel(attempt: Attempt): Promise<LanguageModel> {
+export async function resolveModel(attempt: Attempt, geminiTools?:GeminiTools): Promise<LanguageModel> {
   const {model, signal} = attempt;
   const provider = registry.get(model.provider);
   if (!provider || (!isFree(model) && !priced(model)) || !attempt.authorize()) throw new ModelFailure("configuration");
   if (provider.local) await checkLocal(attempt);
   signal.throwIfAborted();
-  const apiKey = provider.local ? "ollama" : credential(provider);
+  const apiKey = provider.local ? "ollama" : credential(provider,model,attempt.keyIndex);
   if (!apiKey) throw new ModelFailure("configuration");
 
   let sent=false;
@@ -50,10 +51,15 @@ export async function resolveModel(attempt: Attempt): Promise<LanguageModel> {
       }
     }
     // Redact string values before encoding, leaving the authorization header untouched.
-    const payload = JSON.stringify(body, (_key, value) => typeof value === "string" ? redact(value) : value);
+    let payload = JSON.stringify(body, (_key, value) => typeof value === "string" ? redact(value) : value);
+    if(model.provider==="gemini" && geminiTools){
+      const wire=JSON.parse(payload);
+      wire.messages=geminiTools.prepare(attempt,wire.messages);
+      payload=JSON.stringify(wire);
+    }
     sent=true;
     const response = await fetch(endpoint, {...init, body:payload, signal, redirect:"error"});
-    attempt.headers(response.headers);
+    attempt.headers(response.headers,response.status);
     return response;
   };
   const options = {baseURL:provider.endpoint, apiKey, fetch:transport};

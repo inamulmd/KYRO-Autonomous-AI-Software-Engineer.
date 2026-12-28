@@ -1,0 +1,159 @@
+{
+  "name": "kyro",
+  "displayName": "KYRO",
+  "description": "Ask about your project, plan changes, review diffs and verify with tests.",
+  "version": "0.1.1",
+  "publisher": "inamulmd",
+  "license": "ISC",
+  "type": "module",
+  "main": "./dist/extension.cjs",
+  "engines": {
+    "vscode": "^1.105.0"
+  },
+  "categories": [
+    "AI",
+    "Other"
+  ],
+  "extensionKind": [
+    "workspace"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "KYRO can open its sidebar. Project files, chat, models and tasks require a trusted workspace."
+    },
+    "virtualWorkspaces": {
+      "supported": false
+    }
+  },
+  "files": [
+    "dist/extension.cjs",
+    "dist/engine.mjs",
+    "media/*",
+    "THIRD_PARTY_NOTICES.txt"
+  ],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "kyro",
+          "title": "KYRO",
+          "icon": "media/kyro.svg"
+        }
+      ]
+    },
+    "views": {
+      "kyro": [
+        {
+          "id": "kyro.agent",
+          "name": "Agent",
+          "type": "webview"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "kyro.open",
+        "category": "KYRO",
+        "title": "Open Agent",
+        "icon": "$(sparkle)"
+      },
+      {
+        "command": "kyro.newChat",
+        "category": "KYRO",
+        "title": "New Chat",
+        "icon": "$(add)",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "kyro.providers",
+        "category": "KYRO",
+        "title": "Manage Models and Keys",
+        "icon": "$(settings-gear)",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "kyro.run",
+        "category": "KYRO",
+        "title": "Run Project Script",
+        "icon": "$(play)",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "kyro.stop",
+        "category": "KYRO",
+        "title": "Stop Project Script",
+        "icon": "$(debug-stop)",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "kyro.folder",
+        "category": "KYRO",
+        "title": "Choose Project Folder",
+        "icon": "$(folder-open)",
+        "enablement": "isWorkspaceTrusted"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "kyro.newChat",
+          "when": "view == kyro.agent",
+          "group": "navigation@0"
+        },
+        {
+          "command": "kyro.run",
+          "when": "view == kyro.agent",
+          "group": "navigation@1"
+        },
+        {
+          "command": "kyro.providers",
+          "when": "view == kyro.agent",
+          "group": "navigation@2"
+        },
+        {
+          "command": "kyro.stop",
+          "when": "view == kyro.agent",
+          "group": "kyro@3"
+        },
+        {
+          "command": "kyro.folder",
+          "when": "view == kyro.agent",
+          "group": "kyro@4"
+        }
+      ]
+    },
+    "taskDefinitions": [
+      {
+        "type": "kyro",
+        "required": [
+          "file",
+          "script"
+        ],
+        "properties": {
+          "file": {
+            "type": "string"
+          },
+          "script": {
+            "type": "string"
+          }
+        }
+      }
+    ]
+  },
+  "scripts": {
+    "build": "node bundle.mjs",
+    "package": "npm run build && vsce package --no-dependencies --skip-license --allow-missing-repository --out dist/kyro.vsix",
+    "test": "npm run build && node --test test/*.test.mjs",
+    "typecheck": "node ../node_modules/typescript/bin/tsc --noEmit -p tsconfig.json",
+    "test:host": "npm run package && powershell.exe -NoProfile -File test/smoke.ps1"
+  },
+  "devDependencies": {
+    "@types/vscode": "^1.105.0",
+    "@vscode/vsce": "^3.9.2",
+    "esbuild": "^0.28.2"
+  }
+}

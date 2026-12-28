@@ -1,11 +1,12 @@
 # KYRO
 
-A local TypeScript AI coding assistant with desktop, CLI and Telegram interfaces. It supports OpenRouter, Google Gemini, Groq and local Ollama, an Agent with file/shell tools, and a Planner that breaks a goal into dependent steps and executes them with approval for staged changes.
+A local TypeScript AI coding assistant with VS Code, desktop, CLI and Telegram interfaces. It supports OpenRouter, Google Gemini, Groq and local Ollama, an Agent with file/shell tools, and a Planner that breaks a goal into dependent steps and executes them with approval for staged changes.
 
 > **Status:** Early MVP / active development. Core flows have been exercised locally, but this is not a production-hardened or sandboxed code-execution service.
 
 ## Features
 
+- **[KYRO for VS Code](vscode/README.md)** brings chat, project plans, diff approval, test results and project scripts into a VS Code sidebar. Run `npm ci --prefix vscode` and `npm run package --prefix vscode` after installing the root dependencies to build `vscode/dist/kyro.vsix`.
 - **Desktop** opens a workspace in a native window with an editor, Agent panel, plan review, approved commands and test results. [Launch KYRO Desktop](#kyro-desktop).
 - **CLI and Telegram** share task progress and recorded checks. [Follow a Telegram task in a second terminal](#follow-a-telegram-task-from-the-cli).
 - **Skills and plugins** let you add project or global references and run reviewed MCP workflows. Try the [package health example](docs/EXTENSIONS.md) without an API key.
@@ -133,7 +134,15 @@ npm.cmd run desktop:install
 npm.cmd run desktop
 ```
 
-To start in a specific folder, use `npm.cmd run desktop -- "E:\Projects\Example"`. Set up an eligible free provider or local model for feature requests. The editor and terminal work offline.
+To start in a specific folder, use `npm.cmd run desktop -- "E:\Projects\Example"`. The editor and terminal work offline.
+
+Each project reopens its latest chat with the selected model. Use **New chat** to start fresh or pick a conversation from the list in the Agent panel.
+
+Use **Ask** in the Agent header for [read-only project questions](docs/DESKTOP.md#ask-about-your-project), or **Plan** for changes. The default **Ask or plan** selects a mode from your wording. Try `check the project structure` for an offline summary. For a Vite or static website, select **Overview → Run website** or type `run this website here` in Ask or plan to [preview it inside KYRO](docs/DESKTOP.md#run-a-website) without a model call.
+
+Use **Settings → Providers & models → + Add model** to [connect and order free models](docs/DESKTOP.md#providers-and-models) across desktop projects. Use **+ Key** to save additional keys for a model. Select a key and choose **Edit** then **Test key** to check the saved credential and model listing. Paste a replacement to test it before saving. Allow a saved provider for a new folder without entering its key again. On a timeout or temporary overload, KYRO tries other saved keys for the same model first. **Auto · Free models** then tries other eligible models at that company before switching providers. A shared quota skips the affected provider.
+
+If a request times out or returns HTTP 503, [test one free model at a time](docs/DESKTOP.md#troubleshoot-free-model-requests) before replacing a key.
 
 Use **Open folder** to select a local Node.js project. Describe a feature and an observable check in the Agent panel. Read the proposed requirements, files and test command. Send a revision or approve the plan. Review each action separately, including the Node test command. Open a changed file from the report to see its diff.
 
@@ -577,7 +586,7 @@ These checks need no real provider credentials or Telegram connection. The suite
 
 Agent mode and Planner steps share one bounded execution loop. Agent replies are displayed after evidence checks. Chat displays complete lines as they arrive so credentials split across chunks can be redacted. Review every proposed operation. If an action fails, later actions in the batch stop. Earlier changes remain in place. Ctrl+C requests cancellation while a CLI task is running.
 
-Each run defaults to 40 model turns, 80 tool calls and 15 minutes across steps. By default a model attempt has 30 seconds, Planner generation has 60 seconds total and a shell command has 30 seconds. Limits are set through `RunOptions` in `modes/agent/agent.ts`. See the [engineering progress report](docs/PROGRESS.md) for coverage and limitations.
+Each run defaults to 40 model turns, 80 tool calls and 15 minutes across steps. By default a model attempt has 30 seconds, Planner generation has 60 seconds total and a shell command has 30 seconds. Desktop can allow up to 120 seconds for a question or plan when the selected models have backup keys. Limits are set through `RunOptions` in `modes/agent/agent.ts`. See the [engineering progress report](docs/PROGRESS.md) for coverage and limitations.
 
 ## Known limitations
 

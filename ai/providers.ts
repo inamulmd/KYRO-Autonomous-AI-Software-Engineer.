@@ -31,12 +31,55 @@ export function workspaceIdentity(workspace: string): string {
   return process.platform === "win32" ? resolved.toLowerCase() : resolved;
 }
 
-export function credential(provider: Provider) {
+// Desktop keys are scoped to a concrete model object in one workspace gateway.
+// Never attach a key to serializable model metadata or to the shell environment.
+const modelKeys=new WeakMap<Readonly<Model>,{keys:readonly string[];selected:number}>();
+const redactions=new Map<string,number>();
+function protectCredential(key:string) {
+  redactions.set(key,(redactions.get(key) ?? 0)+1);
+  return ()=>{
+    const remaining=(redactions.get(key) ?? 1)-1;
+    if (remaining) redactions.set(key,remaining);
+    else redactions.delete(key);
+  };
+}
+
+export function bindModelKeys(model:Readonly<Model>,keys:readonly string[],selected:number) {
+  if (!keys[selected] || modelKeys.has(model)) throw new Error("Invalid model key selection");
+  const binding={keys:[...keys],selected};
+  modelKeys.set(model,binding);
+  const releases=binding.keys.map(protectCredential);
+  return ()=>{
+    if(modelKeys.get(model)!==binding)return;
+    modelKeys.delete(model);
+    for(const release of releases)release();
+  };
+}
+
+// Routing sees only slot numbers. Resolving the secret stays inside the adapter.
+export function modelKeyOrder(model:Readonly<Model>,preferred?:number) {
+  const binding=modelKeys.get(model);
+  if(!binding)return [];
+  const {keys,selected}=binding;
+  const start=preferred ?? selected;
+  const slots=new Map<string,number>();
+  for(let i=0;i<keys.length;i++){
+    const index=(start+i)%keys.length;
+    const key=keys[index]!;
+    if(!slots.has(key))slots.set(key,index);
+  }
+  return [...slots.values()];
+}
+
+export function credential(provider: Provider,model?:Readonly<Model>,keyIndex?:number) {
+  const binding=model && modelKeys.get(model);
+  if (binding) return binding.keys[keyIndex ?? binding.selected];
+  if (keyIndex!==undefined) return undefined;
   return provider.key ? process.env[provider.key]?.trim() : undefined;
 }
 
 export function redact(text: string): string {
-  for (const key of [...registry.values()].map(credential).concat(process.env.TELEGRAM_BOT_TOKEN)) {
+  for (const key of [...registry.values()].map(provider=>credential(provider)).concat(process.env.TELEGRAM_BOT_TOKEN,...redactions.keys())) {
     if (key && key.length >= 4) text = text.replaceAll(key, "[REDACTED]");
   }
   return text
@@ -48,7 +91,7 @@ function contains(parent: string, child: string) {
   return parent === child || child.startsWith(parent.endsWith(path.sep) ? parent : parent + path.sep);
 }
 
-export function permitted(pool: Pool, id: string, workspace: string, localOnly: boolean) {
+export function permitted(pool: Pool, id: string, workspace: string, localOnly: boolean, model?:Readonly<Model>) {
   const provider = registry.get(id);
   const opts = pool.providerOptions[id];
   if (!provider || !pool.allowedProviders.includes(id) || opts?.enabled === false) return false;
@@ -57,7 +100,8 @@ export function permitted(pool: Pool, id: string, workspace: string, localOnly: 
   // A task at a parent directory can also read the protected subtree.
   if (localOnly || pool.localOnly || pool.localWorkspaces.some(root =>
     contains(root, workspace) || contains(workspace, root))) return false;
-  if (!credential(provider)) return false;
+  if (!(model ? credential(provider,model) : credential(provider) ||
+        pool.models.some(m=>m.provider===id && modelKeys.has(m)))) return false;
   // A zero-priced model setting cannot guarantee the account has no paid billing.
   return id === "openrouter" || (!!opts?.unbilled && !!opts.workspaces?.includes(workspace));
 }

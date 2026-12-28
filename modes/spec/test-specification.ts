@@ -195,7 +195,7 @@ test("restart resumes the approved specification without rewriting the completed
     plan.specification=data.spec;
     let turns=0;
     await planner.runPlan(plan.id,async()=>true,workspace,{infer:async()=>{
-      if (++turns===3) process.exit(73);
+      if (++turns===2) process.exit(73);
       return turns===1 ? {text:"",calls:[{toolName:"create_file",toolCallId:"original",input:{
         path:"pricing.mjs",content:data.contents}}]} : {text:"Pricing created.",calls:[]};
     }});
@@ -225,4 +225,92 @@ test("a change during test approval blocks the check",async t=>{
   assert.equal(result.status,"failed");
   assert.match(store.summary("cli",plan.id),/File verification failed/);
   assert.equal(result.actions!.filter(a=>a.type==="tool_execute" && a.status==="executed").length,0);
+});
+
+test("an identical target is reused without writing or claiming a new change",async t=>{
+  const {planner,store,routing,workspace}=fixture(t);
+  const plan=await planner.createSpecification(goal,routing);
+  const file=path.join(workspace,"pricing.mjs");
+  fs.writeFileSync(file,changes[0]![1]!);
+  const before=fs.statSync(file,{bigint:true}).mtimeNs;
+  const approvals:string[]=[];
+  const result=await planner.runPlan(plan.id,async actions=>{
+    approvals.push(...actions.map(a=>a.path));return true;
+  },workspace,{infer:inference()});
+  assert.equal(result.status,"completed",store.summary("cli",plan.id));
+  assert.equal(fs.statSync(file,{bigint:true}).mtimeNs,before);
+  assert.deepEqual(approvals,["checkout.mjs","checkout.test.mjs","shell"]);
+  assert.match(store.summary("cli",plan.id),/pricing\.mjs \(Verified unchanged/);
+  assert.equal(store.changes("cli",plan.id).list().some(f=>f.file==="pricing.mjs"),false);
+});
+
+test("an existing-file proposal respects rejection and changes made during inference",async t=>{
+  const {planner,store,routing,workspace}=fixture(t);
+  const file=path.join(workspace,"pricing.mjs");
+  fs.writeFileSync(file,"original");
+  for(const concurrent of [false,true]){
+    const plan=await planner.createSpecification(goal,routing);
+    let approvals=0;
+    const result=await planner.runPlan(plan.id,async actions=>{
+      approvals++;
+      assert.equal(actions[0]!.type,"file_modify");
+      assert.equal(actions[0]!.details.before,"original");
+      return false;
+    },workspace,{infer:async(...args)=>{
+      if(concurrent)fs.writeFileSync(file,"user edit");
+      return inference()(...args);
+    }});
+    assert.equal(result.status,"failed");
+    assert.equal(approvals,concurrent?0:1);
+    assert.match(store.summary("cli",plan.id),concurrent?/changed during generation/:/Actions rejected/);
+    assert.equal(fs.readFileSync(file,"utf8"),concurrent?"user edit":"original");
+  }
+});
+
+test("reviewing a partially applied plan verifies hashes, skips prior writes and requires new approvals",async t=>{
+  const {planner,store,routing,workspace,requests}=fixture(t);
+  const plan=await planner.createSpecification(goal,routing);
+  const infer=inference();
+  let calls=0;
+  await planner.runPlan(plan.id,async()=>true,workspace,{infer:async(...args)=>{
+    if(++calls===1)return infer(...args);
+    routing.record({event:"failure",model:"openrouter/free",reason:"overload"});
+    routing.record({event:"paused",model:"openrouter/free",reason:"overload"});
+    throw Error("Routing paused (overload)");
+  }});
+  assert.equal(store.inspect("cli",plan.id).status,"failed");
+  const retry=new Planner(store);
+  const next=new RoutingSession(routing.gateway);
+  next.bindWorkspace(workspace);
+  const draft=retry.retrySpecification(plan.id,next);
+  assert.deepEqual(draft.specification!.reuse?.map(f=>f.path),["pricing.mjs"]);
+  const approvals:string[]=[];
+  const result=await retry.runPlan(draft.id,async actions=>{
+    approvals.push(...actions.map(a=>a.path));return true;
+  },workspace,{infer:inference(changes.slice(1))});
+  assert.equal(result.status,"completed",store.summary("cli",draft.id));
+  assert.deepEqual(approvals,["checkout.mjs","checkout.test.mjs","shell"]);
+  assert.equal(requests.length,1);
+  assert.equal(store.inspect("cli",plan.id).status,"failed");
+  const stale=retry.retrySpecification(plan.id,next);
+  fs.appendFileSync(path.join(workspace,"pricing.mjs"),"\n// user change");
+  const stopped=await retry.runPlan(stale.id,async()=>assert.fail("unexpected approval"),workspace,
+    {infer:async()=>assert.fail("unexpected inference")});
+  assert.equal(stopped.status,"failed");
+  assert.match(store.summary("cli",stale.id),/File changed.*pricing.mjs/);
+  assert.equal(stopped.actions?.length,0);
+});
+
+test("a matching file is checked again after command approval",async t=>{
+  const {planner,store,routing,workspace}=fixture(t);
+  const file=path.join(workspace,"pricing.mjs");
+  fs.writeFileSync(file,changes[0]![1]!);
+  const plan=await planner.createSpecification(goal,routing);
+  const result=await planner.runPlan(plan.id,async actions=>{
+    if(actions.some(a=>a.type==="tool_execute"))fs.appendFileSync(file,"\n// changed");
+    return true;
+  },workspace,{infer:inference()});
+  assert.equal(result.status,"failed");
+  assert.match(store.summary("cli",plan.id),/File verification failed/);
+  assert.equal(result.actions!.some(a=>a.type==="tool_execute" && a.status==="executed"),false);
 });

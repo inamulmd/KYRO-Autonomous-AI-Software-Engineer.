@@ -4,3 +4,7 @@ contextBridge.exposeInMainWorld("kyro",async request=>{
   if (result.error) throw new Error(result.error);
   return result.value;
 });
+
+contextBridge.exposeInMainWorld("onKyroApproval",listener=>{
+  ipcRenderer.on("kyro:approval-changed",()=>listener());
+});

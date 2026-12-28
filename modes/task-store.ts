@@ -1,3 +1,4 @@
+import {outputIssues} from "../ai/model-errors.js";
 import {JobQueue} from "./queue/store.js";
 import { DailySpend, usd } from "../ai/task-routing.js";
 import { capture, ChangeReview, initializeCheckpoints } from "./git/checkpoints.js";
@@ -20,8 +21,10 @@ const step = z.object({
   result: z.string().optional(), error: z.string().optional(),
 });
 const event = z.object({
-  at: count, model: z.string(), event: z.enum(["selected","switch","failure","paused","resumed"]),
-  provider: z.string().optional(), previousProvider: z.string().optional(),
+  at: count, model: z.string(), event: z.enum(["selected","switch","retry","failure","paused","resumed"]),
+  provider: z.string().optional(), previousProvider: z.string().optional(), keySlot: z.number().int().positive().optional(),
+  outputIssue: z.enum(outputIssues).optional(),
+  elapsedMs: count.optional(), httpStatus: count.min(400).max(599).optional(), localTimeout: z.boolean().optional(),
   reason: z.string().optional(), from: z.string().optional(), retryAt: count.optional(),
 });
 const digest = z.string().regex(/^[0-9a-f]{64}$/);

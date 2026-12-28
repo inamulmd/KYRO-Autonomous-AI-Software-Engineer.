@@ -1,4 +1,5 @@
 import { contentDigest } from "./action-tracker.js";
+import { assertReviewable } from "../git/review.js";
 import { redact } from "../../ai/providers.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -99,6 +100,18 @@ export class ToolExecutor {
     if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) return undefined;
     if (fs.statSync(abs).size > this.config.maxFileSizeToRead) throw new Error("File too large");
     return fs.readFileSync(abs, "utf8");
+  }
+
+  // A matching target is read evidence, never a write, approval or rollback point.
+  reuseFile(rel:string,hash:string,toolCallId?:string) {
+    const text=this.getEffectiveText(rel);
+    if(text===undefined || contentDigest(text)!==hash)throw Error("File changed. Review "+rel+" before continuing.");
+    assertReviewable(rel,text);
+    if(redact(text)!==text)throw Error("Sensitive file blocked");
+    const evidence="Verified unchanged "+Buffer.byteLength(text)+" bytes";
+    this.tracker.log({type:"code_analysis",status:"executed",path:this.norm(rel),contentHash:hash,evidence,
+      details:{toolName:"verify_existing",...(toolCallId && {toolCallId})}});
+    return evidence+" in "+rel;
   }
 
   readFile(rel: string, toolCallId: string): string {
