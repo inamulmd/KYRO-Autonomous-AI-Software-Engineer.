@@ -57,6 +57,57 @@ function localFile(file:string,ref:string,sources:Map<string,string>){
   return [rel,rel+".js",rel+"/index.js"].find(p=>sources.has(p));
 }
 
+// Only diagnose named/default imports when the source has a closed set of
+// ESM exports. CommonJS, destructuring and wildcard re-exports need Node.
+function esmExports(file:string,text:string){
+  if(!/\.m?js$/.test(file))return;
+  let tree:Program;
+  try{tree=program(file,text);}catch{return;}
+  const names=new Set<string>();
+  for(const node of tree.body){
+    if(node.type==="ExportAllDeclaration")return;
+    if(node.type==="ExportDefaultDeclaration")names.add("default");
+    if(node.type!=="ExportNamedDeclaration")continue;
+    for(const spec of node.specifiers){
+      const name=spec.exported;
+      names.add(name.type==="Identifier"?name.name:String(name.value));
+    }
+    const declaration=node.declaration;
+    if(declaration?.type==="VariableDeclaration"){
+      for(const d of declaration.declarations){
+        if(d.id.type!=="Identifier")return;
+        names.add(d.id.name);
+      }
+    }else if(declaration?.id)names.add(declaration.id.name);
+  }
+  if(names.size || file.endsWith(".mjs"))return names;
+}
+
+export function importIssue(file:string,text:string,sources:ReadonlyMap<string,string>){
+  if(!sources.size || !/\.m?js$/.test(file))return;
+  let tree:Program;
+  try{tree=program(file,text);}catch{return;}
+  for(const statement of tree.body){
+    if(statement.type!=="ImportDeclaration")continue;
+    const ref=statement.source.value;
+    if(typeof ref!=="string" || !ref.startsWith("."))continue;
+    const target=path.posix.join(path.posix.dirname(file),ref);
+    const source=sources.get(target);
+    if(source===undefined)continue;
+    const names=esmExports(target,source);
+    if(!names)continue;
+    for(const spec of statement.specifiers){
+      if(spec.type==="ImportNamespaceSpecifier")continue;
+      const name=spec.type==="ImportDefaultSpecifier"?"default":
+        spec.imported.type==="Identifier"?spec.imported.name:undefined;
+      if(name && !names.has(name)){
+        return file+" imports "+name.slice(0,80)+" from "+target+
+          " but the module does not export that name. Match the existing exports in "+target+".";
+      }
+    }
+  }
+}
+
 function required(expr:Expression|null|undefined){
   if(expr?.type!=="CallExpression" || expr.callee.type!=="Identifier" || expr.callee.name!=="require")return;
   const first=expr.arguments[0];
@@ -139,7 +190,7 @@ export function contractIssue(file:string,text:string,sources:Map<string,string>
 
 // Reject obvious false positives while leaving dynamic test registration to the TAP verifier.
 export function testQualityIssue(file:string,text:string,requirements:readonly {id:string}[],sources:Map<string,string>){
-  const issue=sourceIssue(file,text) ?? contractIssue(file,text,sources);
+  const issue=sourceIssue(file,text) ?? importIssue(file,text,sources) ?? contractIssue(file,text,sources);
   if(issue)return issue;
   if(!/['"]node:test['"]/.test(text))return;
   if(/\b(?:test|it)\s*\.\s*(?:skip|todo|only)\s*\(/.test(text))

@@ -13,7 +13,7 @@ function fixture(t,routeCase){
   fs.mkdirSync(root);fs.mkdirSync(other);
   fs.writeFileSync(path.join(root,"README.md"),"# Test project");
   fs.writeFileSync(path.join(root,".env"),"GEMINI_API_KEY=should-not-be-loaded");
-  const worker=new Worker(new URL("fixture.mjs",import.meta.url),{workerData:{directory:path.join(temp,"data"),routeCase},
+  const worker=new Worker(new URL("fixture.mjs",import.meta.url),{workerData:{directory:path.join(temp,"data"),routeCase,todo:routeCase==="todo"},
     env:{...process.env,OPENROUTER_API_KEY:"",GEMINI_API_KEY:"",KYRO_MODEL_POOL:""}});
   const wait=new Map(),secrets=new Map();
   let seq=0;
@@ -1259,6 +1259,76 @@ test("a pinned invalid plan shows the exact local check, explains the pin and ke
   await click("Use Auto");
   await page.waitForFunction(()=>chat.model==="");
   assert.equal(await draft.inputValue(),goal);
+  assert.deepEqual(fs.readdirSync(root).sort(),[".env","README.md"]);
+  assert.deepEqual(errors,[]);
+});
+
+test("pinned OpenRouter to-do build recovers, inspects later files and verifies a real CLI",{timeout:75000},async t=>{
+  const {call,root}=fixture(t,"todo");
+  const {routes:{workspace,revision}}=await call({type:"open",folder:root});
+  await call({type:"routes",workspace,revision,change:{kind:"add",model:"openrouter/free",provider:"openrouter",
+    confirmed:true,key:"offline-router-key"}});
+  const {page,click,errors}=await openSidebar(t,call);
+  page.setDefaultTimeout(20000);
+  await page.getByLabel("Model",{exact:true}).selectOption("openrouter/free");
+  await page.waitForFunction(()=>chat.model==="openrouter/free");
+  await click("Plan a feature");
+  await page.getByLabel("Message KYRO").fill("create a to do list");
+  await click("Send");
+  await click("Approve plan");
+  for(const target of ["src/storage.mjs","src/todo.mjs","bin/todo.mjs","package.json","test/todo.test.mjs","node --test"]){
+    await page.locator("pre").filter({hasText:target}).waitFor();
+    if(target!=="node --test")assert.equal(fs.existsSync(path.join(root,target)),false);
+    await click("Approve…");
+  }
+  await page.getByText("Task report",{exact:true}).waitFor();
+  const state=await call({type:"state"});
+  const report=await call({type:"result",id:state.outcome.id});
+  assert.equal(report.status,"completed",JSON.stringify(report.steps));
+  assert.equal(report.requests,8);
+  assert.deepEqual(report.steps.map(step=>step.status),Array(6).fill("completed"));
+  assert.deepEqual(report.routing.map(e=>e.event),["selected","failure","retry"]);
+  assert.equal(report.routing[1].outputIssue,"response-format");
+  assert.equal(report.failures.length,0);
+  await click("← Back");
+  assert.equal(await page.locator("details.routing[open]").count(),0);
+  assert.match(await page.locator("main").innerText(),/Task completed/);
+  await click("View task report");
+  await page.getByText("Task report",{exact:true}).waitFor();
+  await click("← Back");
+  await click("New chat");
+  await page.waitForFunction(()=>!chat.lines.length);
+  assert.equal(await page.getByRole("button",{name:"View task report"}).count(),0);
+  assert.equal((await call({type:"state"})).outcome,undefined);
+  assert.deepEqual(errors,[]);
+});
+
+test("OpenRouter HTTP 200 truncation retries a shorter plan and never approves partial results",{timeout:40000},async t=>{
+  const {call,root}=await freeRouter(t,true);
+  const {page,click,errors}=await openSidebar(t,call);
+  const draft=page.getByLabel("Message KYRO");
+  await page.getByLabel("Model",{exact:true}).selectOption("openrouter/free");
+  await page.waitForFunction(()=>chat.model==="openrouter/free");
+  await click("Plan a feature");
+  await draft.fill("always truncated");
+  await click("Send");
+  await page.locator(".chat.notice").filter({hasText:/output token limit/}).first().waitFor();
+  const state=await call({type:"state"});
+  assert.deepEqual(state.events.filter(e=>e.event==="failure").map(e=>[e.model,e.outputIssue]),
+    [["openrouter/free","output-limit"],["openrouter/free","output-limit"]]);
+  assert.ok(!state.draft && !state.active && !state.approval);
+  assert.equal(await draft.inputValue(),"always truncated");
+  assert.match(await page.locator("main").innerText(),/shorter, complete JSON plan/);
+  assert.doesNotMatch(await page.locator("main").innerText(),/private partial/);
+  await draft.fill("create a to do list");
+  await click("Send");
+  await page.getByRole("button",{name:"Approve plan",exact:true}).waitFor();
+  const recovered=await call({type:"state"});
+  assert.equal(recovered.draft.spec.product,"A to-do list");
+  assert.match(await page.locator("main").innerText(),/shorter plan passed validation/);
+  assert.equal(await page.locator("details.routing[open]").count(),0);
+  assert.deepEqual(recovered.events.map(e=>e.event),["selected","failure","retry"]);
+  assert.equal(recovered.events.at(-1).reason,"compact-plan");
   assert.deepEqual(fs.readdirSync(root).sort(),[".env","README.md"]);
   assert.deepEqual(errors,[]);
 });

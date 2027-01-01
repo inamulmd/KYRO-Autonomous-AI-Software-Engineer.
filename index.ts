@@ -1,5 +1,5 @@
 import { Command } from "commander";
-import { runWakeup } from "./tui/wakeup.js";
+import "dotenv/config";
 
 const program = new Command();
 
@@ -11,7 +11,10 @@ program
 program
   .command("wakeup")
   .description("Wake up KYRO")
-  .action(runWakeup);
+  .action(async ()=>{
+    const {runWakeup}=await import("./tui/wakeup.js");
+    await runWakeup();
+  });
 
 program.command("tasks")
   .description("Review KYRO task history, progress and recorded checks")

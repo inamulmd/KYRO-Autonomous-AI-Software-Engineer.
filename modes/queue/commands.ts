@@ -1,6 +1,5 @@
 import {setTimeout as sleep} from "node:timers/promises";
 import {cleanDisplay} from "../git/review.js";
-import {approveCLI} from "../planner/agent-step-executor.js";
 import {TaskStore} from "../task-store.js";
 import {Worker,enqueue,type Submission} from "./worker.js";
 import type {Job} from "./store.js";
@@ -47,6 +46,8 @@ async function work(store:TaskStore,drain:boolean) {
       const result=reviews.then(async()=>{
         signal.throwIfAborted();
         if (!process.stdin.isTTY) throw new Error("Interactive approval requires a terminal");
+        const {approveCLI}=await import("../planner/agent-step-executor.js");
+        signal.throwIfAborted();
         return approveCLI(actions,signal);
       });
       reviews=result.then(()=>{},()=>{});

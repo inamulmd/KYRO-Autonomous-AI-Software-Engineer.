@@ -359,7 +359,10 @@ export class Desktop {
         const write=this.writingChat.then(()=>this.chats.update(req));
         this.writingChat=write.then(()=>{},()=>{});
         const result=await write;
-        if(["new","select","delete"].includes(req.change.kind))this.events=[];
+        if(["new","select","delete"].includes(req.change.kind)){
+          this.events=[];
+          this.outcome=undefined;
+        }
         return result;
       }
       case "siteReview":

@@ -54,6 +54,7 @@ export interface Request {
 }
 
 export interface Attempt {
+  compactRetry?: boolean;
   promptSchema?: boolean;
   retryToolCall?: boolean;
   keyIndex?: number | undefined;
@@ -472,8 +473,8 @@ export class ModelGateway {
     const tried = new Set<string>();
     const transient = new Set<string>();
     const rejectedProviders = new Set<string>();
-    let pending: {model: Model; slots: number[]; retryToolCall?: boolean; promptSchema?:boolean} | undefined;
-    const triedPromptSchema=new Set<string>();
+    let pending: {model: Model; slots: number[]; retryToolCall?: boolean; promptSchema?:boolean; compactRetry?:boolean} | undefined;
+    const retriedPlan=new Set<string>();
     let retriedToolCall=false;
     let attempts=0;
     let reason = session.lastFailure || (session.policy?.paid ? "no eligible authorized model" : "no compatible free model");
@@ -548,7 +549,9 @@ export class ModelGateway {
         const settle=session.reserve(model);
         tried.add(model.id);
         attempts++;
-        if(retry?.promptSchema){
+        if(retry?.compactRetry && req.purpose==="plan"){
+          session.record({event:"retry",model:model.id,...slot,reason:"compact-plan"});
+        }else if(retry?.promptSchema){
           session.record({event:"retry",model:model.id,...slot,reason:"local-schema-validation"});
         }else if (retry?.retryToolCall) {
           session.record({event:"retry",model:model.id,...slot,reason:"invalid-output"});
@@ -602,7 +605,8 @@ export class ModelGateway {
           const timeout=Math.min(model.timeoutMs,cap);
           const firstResponse=hasNext && session.preferred!==model.id ? Math.min(timeout,12_000) : timeout;
           const result = await limited(req.signal, firstResponse,
-            "Provider", (signal,extendTo) => run({ model, keyIndex, signal, requiresTools, retryToolCall:!!retry?.retryToolCall, promptSchema:!!retry?.promptSchema, usage:counts=>{if (!signal.aborted) usage(counts);}, purpose:req.purpose,
+            "Provider", (signal,extendTo) => run({ model, keyIndex, signal, requiresTools, compactRetry:!!retry?.compactRetry,
+              retryToolCall:!!retry?.retryToolCall, promptSchema:!!retry?.promptSchema, usage:counts=>{if (!signal.aborted) usage(counts);}, purpose:req.purpose,
               authorize: () => !closed && !signal.aborted && this.eligible(model,session.workspace,session),
               headers: (headers,status) => {
                 if (closed || signal.aborted) return;
@@ -641,8 +645,9 @@ export class ModelGateway {
             ...(error instanceof AttemptTimeout && {localTimeout:true})});
           // A fresh plan can repair a wire-format failure, never a refusal.
           // Reserve room for untried routes. No tool calls or edits are replayed.
-          const malformed=failure instanceof InvalidOutput &&
-            ["invalid-json","response-format","schema-mismatch","plan-constraints","incomplete"].includes(failure.issue);
+          const truncated=failure instanceof InvalidOutput && (failure.issue==="output-limit" || failure.issue==="incomplete");
+          const malformed=truncated || failure instanceof InvalidOutput &&
+            ["invalid-json","response-format","schema-mismatch","plan-constraints"].includes(failure.issue);
           const rejected=failure instanceof RequestFailure &&
             (failure.issue==="generation-failed" || failure.issue==="schema-rejected");
           const correctable=req.repairPlan && (malformed || rejected || failure instanceof SchemaUnavailable);
@@ -652,14 +657,16 @@ export class ModelGateway {
           // time between another try on this key and the next eligible route.
           const slowInvalid=slowPlan && malformed && elapsedMs>=model.timeoutMs;
           const nextModel=slowInvalid && !remainingKeys.length && hasNext;
-          if(!nextModel && !triedPromptSchema.has(model.id) && (correctable || routerFallback) && planning && req.structured &&
+          if(!nextModel && !retriedPlan.has(model.id) && (correctable || routerFallback) && planning && req.structured &&
              isFree(model) && !session.policy?.paid && !failure.retryMs && attempts+ready.length<=this.config.maxAttempts &&
              session.requests+ready.length<=Math.min(session.requestLimit,this.config.maxRequests) &&
              this.resetAt(model)<=this.now()){
             h.failures++;
             h.reason=failure.reason;
-            triedPromptSchema.add(model.id);
-            pending={model,slots:slowInvalid && remainingKeys.length ? remainingKeys : slots,promptSchema:true};
+            retriedPlan.add(model.id);
+            // After a cut-off, preserve schema enforcement and shorten the requested plan.
+            pending={model,slots:slowInvalid && remainingKeys.length ? remainingKeys : slots,
+              promptSchema:!truncated,compactRetry:truncated};
             session.onChange?.();
             continue;
           }
@@ -713,8 +720,8 @@ export class ModelGateway {
             if(reason==="rate-limit")h.rateLimits++;
             if(repair){
               retriedToolCall=true;
-              pending={model,slots,retryToolCall:true};
-            }else pending={model,slots:remainingKeys,promptSchema:!!retry?.promptSchema};
+              pending={model,slots,retryToolCall:true,compactRetry:truncated};
+            }else pending={model,slots:remainingKeys,promptSchema:!!retry?.promptSchema,compactRetry:!!retry?.compactRetry};
             session.onChange?.();
             continue;
           }

@@ -2,7 +2,7 @@
   "name": "kyro",
   "displayName": "KYRO",
   "description": "Ask about your project, plan changes, review diffs and verify with tests.",
-  "version": "0.1.21",
+  "version": "0.1.23",
   "publisher": "inamulmd",
   "license": "ISC",
   "type": "module",

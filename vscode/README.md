@@ -27,7 +27,9 @@ For example, moving `ollama-cloud/gemma4:31b` from #4 to #1 shifts the previous 
 
 During a step, the original model and key can receive their own tool calls and results. OpenRouter models sharing one environment credential also retain native history. When Auto switches to another provider or saved route, KYRO sends the goal and redacted tool observations as context. The backup can see completed work without needing the original provider's call IDs or Gemini signatures. Only enable providers you trust with project context.
 
-The adapters handle Chat Completions text blocks, structured JSON, native tool calls, legacy function calls and standard streaming replies. Text examples never become executable commands. Incomplete tool proposals and invalid plans must pass a fresh validation before any action can run.
+KYRO understands Chat Completions messages and streams, Responses API results, Gemini candidates and finished Ollama chat replies. It uses the providers’ Chat Completions endpoints by default. OpenAI GPT-5 Codex, GPT-5 Pro and o1/o3 Pro model IDs select the Responses endpoint automatically. For an OpenAI or xAI model configured in `KYRO_MODEL_POOL`, set `"protocol":"responses"` or `"protocol":"chat"` to choose explicitly. Responses requests include the current conversation with storage disabled.
+
+**HTTP 200** means the provider replied. **Output token limit** means generation hit a limit, which may include reasoning tokens. An interrupted reply can also end without a finish signal. If a free plan is cut short and budget permits, KYRO asks for a shorter complete plan once. Auto can continue with the next eligible model. A pinned chat stays on its selected model. A partial plan, unfinished tool call or code example in a message cannot authorize an edit.
 
 With another model ready, a new route has up to 12 seconds to start responding. HTTP 200 restores the usual time allowance. A connection failure moves directly to the next model. Provider-reported temporary limits or overload can still use backup keys first. Earlier failures remain in **Model routing** as history.
 
@@ -111,9 +113,13 @@ If you have only one eligible provider, open **Models**, select a backup model, 
 
 Use **Local → Remove files** for individual files, including files at the project root. Use **Local → Remove folders and their contents** for nested folders. Review the list and confirm each batch. Removal bypasses the Trash. Nothing is preselected. For older failed cleanup plans, open **History**, check the file diffs and use the local review options. An empty file still exists on disk.
 
-## Retry a plan for a new folder
+## Resume a build that stopped on a missing file
 
-If a previous task failed while inspecting a folder it was about to create, choose **History**, open the failed task and select **Review retry**. Review the saved targets before approving. KYRO asks for fresh approval of changes and commands. The first approved file creation makes its parent folders automatically. No existing project folder needs to be deleted.
+Open **Task history**, select the failed task and choose **Review retry** if available. KYRO reuses the plan, checks previously verified files and keeps the original provider restrictions. Review the targets and approve the new run. No new planning request is needed.
+
+A step can inspect a file or folder assigned to a later step before it exists. Only the current step's files can be changed. The first approved file creation makes its parent folders automatically. KYRO shares excerpts of completed dependencies with the next step and checks explicit JavaScript module imports against known exports before review.
+
+The first failed step in **Task report** gives the reason the build stopped. Earlier model attempts stay available under **Model routing**, including when a retry succeeded. Choose **View task report** in chat to return to the step results.
 
 ## Use OpenAI GPT or xAI Grok
 

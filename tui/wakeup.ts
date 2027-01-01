@@ -1,6 +1,4 @@
 import { select } from "@clack/prompts";
-import { startCLI } from "../modes/cli.js";
-import { startTelegramBot } from "../modes/telegram.js";
 
 export async function runWakeup () {
   console.log("\n🚀 KYRO is waking up...\n");
@@ -24,10 +22,12 @@ export async function runWakeup () {
   });
 
   if (mode === "cli") {
+    const {startCLI}=await import("../modes/cli.js");
     await startCLI();
   }
 
   if (mode === "telegram") {
+    const {startTelegramBot}=await import("../modes/telegram.js");
     await startTelegramBot();
   }
 

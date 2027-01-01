@@ -373,7 +373,8 @@ function outputProblem(event){
     "missing-tool":"The model did not provide a required tool call.",
     "invalid-tool":"The proposed tool, arguments or file destination failed validation.",
     "repeated-tool":"The model reused a tool call ID.",
-    "incomplete":"The model response ended before a complete result was available.",
+    "output-limit":"The model reached its output token limit. Try Auto or split the task.",
+    "incomplete":"The response ended before KYRO received a complete result.",
     "response-format":"KYRO could not parse the provider response.",
     "invalid-json":"The model returned invalid JSON.",
     "schema-mismatch":"The response did not match the required fields or types.",
@@ -394,7 +395,9 @@ function showRouting(s){
   const events=s.events || [];
   for(let i=seenEvents;i<events.length;i++){
     const e=events[i];
-    if(e.event==="retry" && e.reason==="local-schema-validation"){
+    if(e.event==="retry" && e.reason==="compact-plan"){
+      message("The response was cut short. Asking "+e.model+" for a shorter, complete plan.");
+    }else if(e.event==="retry" && e.reason==="local-schema-validation"){
       message(e.model+" rejected the plan format. Retrying once with local JSON validation.");
     }else if(e.event==="retry"){
       message(outputProblem(events[i-1] || {})+" Asking "+e.model+" for a fresh tool call.");

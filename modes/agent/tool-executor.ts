@@ -119,7 +119,7 @@ export class ToolExecutor {
   // A missing planned path is an observation. It never proves a write or grants approval.
   private missing(toolName: keyof typeof missingPrefixes, rel: string, toolCallId: string, newFiles: readonly string[]) {
     if (!plannedProbe(toolName, rel, newFiles)) throw new Error(missingPrefixes[toolName] + rel);
-    const result = "This path does not exist yet. Use create_file for the reviewed file. KYRO creates parent folders on approval.";
+    const result = "This path does not exist yet. Use create_file only for the current step's targets. Leave later files to their own steps. KYRO creates parent folders on approval.";
     this.tracker.log({ type: "code_analysis", status: "executed", path: this.norm(rel),
       details: { after: result, toolName, toolCallId } });
     return result;

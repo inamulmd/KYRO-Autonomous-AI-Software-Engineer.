@@ -8,6 +8,7 @@ const spec={product:"A sum function",design:"Export a CommonJS function",
   testFile:"sum.test.cjs"};
 const cloudModel="gemma4:31b";
 globalThis.fetch=async(url,init)=>{
+  if(workerData.todo)return (await import("./todo.mjs")).todoRequest(url,init);
   if(workerData.routeCase){
     const {endpoint,provider,id}=workerData.routeCase;
     const body=JSON.parse(init.body);
@@ -114,6 +115,19 @@ globalThis.fetch=async(url,init)=>{
     assert.equal(body.model,"openrouter/free");
     const {goal}=JSON.parse(body.messages.at(-1).content);
     const reject=(message,status=400)=>Response.json({error:{message,code:status}},{status});
+    if(goal==="create a to do list" || goal==="always truncated"){
+      const shortened=body.reasoning?.effort==="low";
+      if(shortened)assert.match(init.body,/cut short/);
+      assert.equal(body.response_format.type,"json_schema");
+      const cut=!shortened || goal==="always truncated";
+      const todo={product:"A to-do list",design:"Export add and list from todo.cjs",
+        requirements:[{id:"R1",description:"Add a task",acceptance:"The list includes the task"}],
+        tasks:[{id:"T1",description:"Implement the list",dependencies:[],files:["todo.cjs"],requirements:["R1"]}],
+        testFile:"todo.test.cjs"};
+      return Response.json({id:"todo",model:"example/free:free",created:1,object:"chat.completion",
+        choices:[{index:0,message:{role:"assistant",content:cut?'{"product":"private partial':JSON.stringify(todo)},
+          finish_reason:cut?"length":"stop"}]});
+    }
     if(goal==="Invalid plan with repeated targets"){
       const content=JSON.stringify({...spec,product:"private provider details",
         tasks:[spec.tasks[0],{...spec.tasks[0],id:"T2"}]});

@@ -45,7 +45,8 @@ export async function resolveModel(attempt: Attempt, toolHistory?:ToolHistory): 
     }
     const request=encodeRequest(attempt,init.body,toolHistory);
     sent=true;
-    const response = await fetch(endpoint, {...init, body:request.payload, signal, redirect:"error"});
+    const target=request.responses ? provider.endpoint+"/responses" : endpoint;
+    const response = await fetch(target, {...init, body:request.payload, signal, redirect:"error"});
     attempt.headers(response.headers,response.status);
     return decodeResponse(response,request);
   };

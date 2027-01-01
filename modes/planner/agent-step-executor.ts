@@ -24,7 +24,7 @@ export async function executePlannerStep(
   approvalHandler: Approval = approveCLI, workspacePath = process.cwd(),
   task = new TaskRun(planGoal, workspacePath, approvalHandler),
   pending: PlanStep[] = [],
-  scope?: {instructions:string;files:string[];validateWrite?:(file:string,content:string)=>string|undefined},
+  scope?: {instructions:string;files:string[];laterFiles:readonly string[];validateWrite?:(file:string,content:string)=>string|undefined},
 ): Promise<string> {
   const previous = completedSteps.map(s =>
     `${s.id}: ${s.description}\n${s.result?.slice(0, 1200)}`
@@ -39,6 +39,6 @@ ${scope?.instructions ?? ""}
 Pending steps for context only:
 ${remaining || "None"}
 Complete only this step and provide tool evidence:\n${step.description}`,
-    step.description,scope?.files,scope?.validateWrite,
+    step.description,scope?.files,scope?.validateWrite,{laterFiles:scope?.laterFiles ?? []},
   );
 }

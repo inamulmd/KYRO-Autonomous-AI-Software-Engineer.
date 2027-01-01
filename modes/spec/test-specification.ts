@@ -575,3 +575,105 @@ test("generated checks detect missing literal exports, skipped coverage and triv
   assert.match(check("test('R1 size',()=>assert.ok(true));")!,/constant true/);
   assert.equal(check("const {count}=require('./counter.cjs');test('R1 size',()=>assert.equal(count('a'),1));"),undefined);
 });
+
+test("a saved failure reading a later target can be reviewed and retried without replanning",async t=>{
+  const {workspace,planner,routing,store,requests}=fixture(t);
+  const old=await planner.createSpecification(goal,routing);
+  await planner.runPlan(old.id,async()=>assert.fail(),workspace,{
+    infer:async()=>{throw Error("File not found: checkout.mjs");},
+  });
+  const record=store.inspect("cli",old.id);
+  assert.equal(record.data.steps.find(s=>s.id==="T1")?.status,"failed");
+  assert.equal(canRetrySpecification(record),true);
+  const failed=record.data.steps.find(s=>s.id==="T1")!;
+  for(const file of ["checkout.test.mjs","./checkout.mjs","outside.js","../checkout.mjs","checkout.mjs.bak"]){
+    failed.error="File not found: "+file;
+    assert.equal(canRetrySpecification(record),["checkout.test.mjs","./checkout.mjs"].includes(file));
+  }
+  const fresh=new RoutingSession(routing.gateway);
+  fresh.bindWorkspace(workspace);
+  const plan=planner.retrySpecification(old.id,fresh);
+  assert.equal(requests.length,1);
+  assert.equal(fresh.requests,0);
+  let decisions=0;
+  const generate=inference();
+  const result=await planner.runPlan(plan.id,async()=>{decisions++;return true;},workspace,{
+    infer:async(messages,tools,signal)=>{
+      if(!decisions && messages.length===1)return {text:"",calls:[
+        {toolName:"read_file",toolCallId:"future",input:{path:"checkout.mjs"}},
+        {toolName:"read_file",toolCallId:"tests",input:{path:"checkout.test.mjs"}},
+      ]};
+      if(!decisions){
+        assert.equal(JSON.stringify(messages.at(-1)).match(/does not exist yet/g)?.length,2);
+        assert.deepEqual(fs.readdirSync(workspace),[]);
+      }
+      if(decisions===1)assert.match(JSON.stringify(messages),/Completed dependency excerpts.*Math.round/);
+      return generate(messages.slice(0,1),tools,signal);
+    },
+  });
+  assert.equal(result.status,"completed",store.summary("cli",plan.id));
+  assert.equal(decisions,4);
+  assert.equal(store.inspect("cli",old.id).status,"failed");
+  assert.ok(result.actions!.slice(0,2).every(a=>a.type==="code_analysis" && !a.contentHash && !a.userApproved));
+});
+
+test("probing a future file never permits writing it early or completing the current step",async t=>{
+  const {workspace,planner,routing}=fixture(t);
+  const plan=await planner.createSpecification(goal,routing);
+  const result=await planner.runPlan(plan.id,async()=>assert.fail(),workspace,{
+    infer:async messages=>({text:"",calls:[messages.length===1 ?
+      {toolName:"read_file",toolCallId:"probe",input:{path:"checkout.mjs"}}:
+      {toolName:"create_file",toolCallId:"early",input:{path:"checkout.mjs",content:"export const wrong=true;"}}]}),
+  });
+  assert.equal(result.status,"failed");
+  assert.match(result.steps.find(s=>s.id==="T1")?.error ?? "",/outside reviewed targets/);
+  assert.deepEqual(fs.readdirSync(workspace),[]);
+});
+
+test("correct missing ESM imports in implementation and tests before any broken write is approved",async t=>{
+  const {workspace,planner,routing,store}=fixture(t);
+  const plan=await planner.createSpecification(goal,routing);
+  const wrongSource=changes[1]![1]!.replace("{price}", "{calculate as price}");
+  const wrongTests=checks.replace("{checkout}", "checkout");
+  const proposals=[changes[0]!,["checkout.mjs",wrongSource],changes[1]!,
+    ["checkout.test.mjs",wrongTests],changes[2]!];
+  let i=0;
+  const reviews:string[]=[];
+  const result=await planner.runPlan(plan.id,async actions=>{
+    for(const action of actions){
+      assert.notEqual(action.details.after,wrongSource);
+      assert.notEqual(action.details.after,wrongTests);
+      reviews.push(action.path);
+    }
+    return true;
+  },workspace,{infer:async messages=>{
+    if(i===2)assert.match(JSON.stringify(messages),/imports calculate from pricing.mjs/);
+    if(i===4)assert.match(JSON.stringify(messages),/imports default from checkout.mjs/);
+    const [file,content]=proposals[i++]!;
+    return {text:"",calls:[{toolName:"create_file",toolCallId:"proposal-"+i,input:{path:file,content}}]};
+  }});
+  assert.equal(result.status,"completed",store.summary("cli",plan.id));
+  assert.equal(i,5);
+  assert.deepEqual(reviews,["pricing.mjs","checkout.mjs","checkout.test.mjs","shell"]);
+});
+
+test("ESM checks respect aliases, defaults and unknown exports",async()=>{
+  const {importIssue}=await import("./quality.js");
+  const check=(source:string)=>importIssue("test/run.mjs",'import run, {load as read} from "../task.mjs";',
+    new Map([["task.mjs",source]]));
+  assert.equal(check('const read=()=>true; export {read as load}; export default read;'),undefined);
+  assert.equal(check('export * from "./other.mjs"; export default ()=>true;'),undefined);
+  assert.equal(check('export const {load}=obj; export default ()=>true;'),undefined);
+  assert.match(check('export default ()=>true;')!,/imports load/);
+  assert.match(check('export const load=()=>true;')!,/imports default/);
+});
+
+test("a noncanonical path cannot redirect an approved write through a parent folder",async t=>{
+  const {workspace,planner,routing}=fixture(t);
+  const plan=await planner.createSpecification(goal,routing);
+  const result=await planner.runPlan(plan.id,async()=>assert.fail(),workspace,{infer:async()=>({text:"",calls:[
+    {toolName:"create_file",toolCallId:"bad",input:{path:"src/../pricing.mjs",content:"export const price=1;"}},
+  ]})});
+  assert.match(result.steps.find(s=>s.id==="T1")?.error ?? "",/outside reviewed targets/);
+  assert.deepEqual(fs.readdirSync(workspace),[]);
+});

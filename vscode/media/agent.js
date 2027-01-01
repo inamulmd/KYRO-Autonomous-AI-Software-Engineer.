@@ -67,7 +67,7 @@ function model(){
 }
 async function switchThread(change){
   if(locked())throw Error("Finish or cancel your current task first.");
-  await editChat(change);state.events=[];screen="chat";mode="ask";draftText="";draw(true);
+  await editChat(change);state.events=[];state.outcome=undefined;screen="chat";mode="ask";draftText="";draw(true);
 }
 async function providers(){
   await api("providers");
@@ -147,6 +147,9 @@ function providerNotice(message,events=[]){
   const detail=event?.planIssue || outputDetails[event?.outputIssue] || requestDetails[event?.requestIssue];
   let advice=issues[reason];
   if(detail && reason==="invalid-output")advice=detail+". Simplify the request or choose another compatible model.";
+  if(reason==="invalid-output" && event?.outputIssue==="output-limit"){
+    advice=detail+". Try a model with a larger output limit or split the request into smaller steps.";
+  }
   if(detail && reason==="configuration")advice=detail+". Check model compatibility. Models → Test selected key checks access only.";
   if(reason==="timeout" && event?.localTimeout && event.httpStatus===200){
     advice="The provider started a response but did not finish in time.";
@@ -302,8 +305,16 @@ function discussion(){
     }
     feed.append(item);
   }
-  if(locked() || !state.events?.some(e=>e.event==="failure"))return;
-  routing();
+  if(locked())return;
+  const outcome=state.outcome;
+  const finished=outcome && !outcome.error && !state.active;
+  if(finished)feed.append(button("View task report",()=>report(outcome.id),"link"));
+  if(!state.events?.some(e=>e.event==="failure"))return;
+  // A tool can fail locally after a model has already recovered. Keep the
+  // task result visible instead of scrolling past it to a stale retry.
+  const earlier=finished && !["failure","paused"].includes(state.events.at(-1)?.event);
+  routing(state.events,earlier);
+  if(earlier)return;
   if(chat.lines.at(-1)?.role==="notice"){
     const options=row(button("Manage models",providers,"link"));
     if(chat.model && state.models.some(m=>m.id!==chat.model)){
@@ -348,7 +359,8 @@ const outputDetails={
   "invalid-json":"The model returned invalid JSON",
   "schema-mismatch":"The response did not match the required fields or types",
   "plan-constraints":"The plan failed local checks for files, requirements or dependencies",
-  incomplete:"The model stopped before finishing the response",
+  "output-limit":"The model reached its output token limit",
+  incomplete:"The response ended before KYRO received a complete result",
   blocked:"The provider filtered the response",
 };
 function routeSource(e){
@@ -356,22 +368,23 @@ function routeSource(e){
   return [e.position && "#"+e.position,org,e.model,e.keySlot && "Key "+e.keySlot,e.httpStatus && "HTTP "+e.httpStatus,
     e.providerCode && "Provider error "+e.providerCode].filter(Boolean).join(" · ");
 }
-function routing(events=state.events){
+function routing(events=state.events,earlier=false){
   if(!events?.length)return;
   const failures=events.filter(e=>e.event==="failure").length;
   const details=el("details",undefined,"routing");
-  details.open=failures>0;
-  details.append(el("summary","Model routing"+(failures?" · "+failures+" failed attempt"+(failures===1?"":"s"):"")));
+  details.open=failures>0 && !earlier;
+  details.append(el("summary","Model routing"+(failures?" · "+failures+(earlier?" earlier":"")+" failed attempt"+(failures===1?"":"s"):"")));
   const lastFailure=events.findLast(e=>e.event==="failure");
   if(failures>1 && ["failure","paused"].includes(events.at(-1)?.event)){
-    details.append(el("p","Last failure · "+routeSource(lastFailure)+" · "+lastFailure.reason,"bad"));
+    details.append(el("p","Last failure · "+routeSource(lastFailure)+" · "+(outputDetails[lastFailure.outputIssue] || lastFailure.reason),"bad"));
   }
   for(const e of events){
     const failed=e.event==="failure";
-    const label={selected:"Selected",switch:"Switched to",retry:"Retrying",paused:"Paused",resumed:"Resumed",failure:"Failed"}[e.event];
+    const label={selected:"Selected",switch:"Switched to",retry:earlier?"Retried":"Retrying",paused:"Paused",resumed:"Resumed",failure:"Failed"}[e.event];
     const item=el("div",undefined,"route");
     item.append(el("strong",label+" · "+routeSource(e),failed?"bad":""));
-    const reason=e.reason==="local-schema-validation"?"Requesting a fresh JSON plan and checking it locally":failed && e.reason==="configuration"?(e.providerCode>=400 || e.httpStatus>=400?"Request rejected (configuration)":
+    const reason=e.reason==="compact-plan"?"Requesting a shorter, complete JSON plan within the same token budget":
+      e.reason==="local-schema-validation"?"Requesting a fresh JSON plan and checking it locally":failed && e.reason==="configuration"?(e.providerCode>=400 || e.httpStatus>=400?"Request rejected (configuration)":
       e.httpStatus?"Unusable response (configuration)":"Configuration error"):e.reason;
     const billing=e.billingScope==="shared"?"Shared billing restriction. Skipping this provider.":e.billingScope==="key"?
       "Billing restriction. Skipping this model and key.":"";
@@ -400,7 +413,11 @@ function plan(){
     feed.append(el("p","Plan from "+routeSource(last),"dim"));
   }
   const failed=state.events.some(e=>e.event==="failure");
-  if(failed)routing();
+  if(failed){
+    const recovered=last?.reason==="compact-plan";
+    if(recovered)feed.append(el("p","The shorter plan passed validation. Review it below.","ok"));
+    routing(state.events,recovered);
+  }
   if(interfaceGap){
     const fix="Include a runnable "+interfaceGap;
     feed.append(el("p","The plan may be missing an entry point or a user-facing test.","dim"),
@@ -492,8 +509,8 @@ async function report(id,back){
     feed.append(el("h3","Current test setup"),el("p",data.setupIssue,"bad"),
       el("p",data.reviewNewTests?"Review a separate test file for the same requirements. The application, original tests and failed report stay intact.":"Review the test setup before starting a new plan. Existing tests stay locked.","dim"));
     if(data.reviewNewTests)feed.append(button("Review new tests",()=>send("retest","",id),"list primary"));
-  }else if(failure?.error && (failure.id==="CHECK" || failure.id==="TESTS")){
-    feed.append(el("p",failure.error,"bad"));
+  }else if(failure?.error){
+    feed.append(el("p",failure.id+" stopped. "+failure.error,"bad"));
   }
   if(!data.cleanup && data.retryable){
     feed.append(button("Review retry",()=>send("retry","",id),"list primary"),

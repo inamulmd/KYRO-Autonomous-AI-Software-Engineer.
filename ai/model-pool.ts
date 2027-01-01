@@ -7,6 +7,7 @@ const price = z.number().nonnegative().optional();
 export const modelSchema = z.strictObject({
   id: z.string().regex(/^[a-z0-9_.-][a-z0-9_.:/-]{0,159}$/i).refine(id => redact(id) === id && !id.includes("..")),
   provider: z.string().regex(/^[a-z0-9-]+$/).default("openrouter"),
+  protocol: z.enum(["chat","responses"]).optional(),
   enabled: z.boolean().default(true),
   priority: z.number().default(100),
   billing: z.enum(["free", "paid", "unknown"]).default("unknown"),
@@ -22,7 +23,8 @@ export const modelSchema = z.strictObject({
   quality: z.number().min(0).max(1).default(0.5),
   timeoutMs: positive.max(600_000).default(30_000),
   cooldownMs: positive.max(86_400_000).default(15_000),
-}).refine(m => m.maxOutput < m.context);
+}).refine(m => m.maxOutput < m.context)
+  .refine(m=>m.protocol!=="responses" || ["openai","xai"].includes(m.provider));
 
 export type Model = z.output<typeof modelSchema>;
 export const strategies = ["priority", "speed", "reliable", "task", "quality", "cost", "balanced", "adaptive"] as const;

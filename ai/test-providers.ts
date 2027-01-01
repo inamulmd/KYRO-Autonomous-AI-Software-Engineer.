@@ -730,8 +730,8 @@ test("Auto skips same-model repair when the next model is ready",async t=>{
   assert.deepEqual(calls,[primary.id,gemini.id]);
 });
 
-test("GPT to Grok preserves approved observations without leaking native call IDs or replaying a shell command",async t=>{
-  const gpt=model("openai","gpt-fixture"),grok=model("xai","grok-fixture");
+for(const protocol of ["chat","responses"] as const)test("GPT ("+protocol+") to Grok preserves approved observations without leaking native call IDs or replaying a shell command",async t=>{
+  const gpt={...model("openai","gpt-fixture"),protocol},grok=model("xai","grok-fixture");
   const {root,session,gateway}=setup(t,{models:[gpt,grok],allowedProviders:["openai","xai"]});
   const {bindModelKeys}=await import("./providers.js");
   for(const route of gateway.config.models){
@@ -744,14 +744,22 @@ test("GPT to Grok preserves approved observations without leaking native call ID
     const body=JSON.parse(String(init.body));
     sent.push(String(init.body));
     const provider=sent.length<=2?"openai":"xai";
-    assert.equal(url,registry.get(provider)!.endpoint+"/chat/completions");
+    const native=protocol==="responses" && provider==="openai";
+    assert.equal(url,registry.get(provider)!.endpoint+(native?"/responses":"/chat/completions"));
     assert.equal(new Headers(init.headers).get("authorization"),"Bearer offline-"+provider+"-key");
-    assert.ok(body.max_completion_tokens>0 && !body.stream);
+    assert.ok((native?body.max_output_tokens:body.max_completion_tokens)>0 && !body.stream);
+    if(native && sent.length===2){
+      assert.deepEqual(body.input.filter((i:any)=>i.type==="function_call_output").map((i:any)=>i.call_id),
+        ["private-write","private-shell"]);
+    }
     if(sent.length===2)return failure(503,"service outage");
     const calls=[
       {id:"private-write",function:{name:"create_file",arguments:{path:"done.txt",content:"KYRO"}}},
       {id:"private-shell",function:{name:"execute_shell",arguments:{command:"echo once >> count.txt"}}},
     ];
+    if(native)return Response.json({object:"response",status:"completed",
+      output:calls.map(call=>({type:"function_call",call_id:call.id,name:call.function.name,
+        arguments:JSON.stringify(call.function.arguments)}))});
     const message=sent.length===1?{content:null,tool_calls:calls}:
       {content:[{type:"text",text:"Verified "},{type:"output_text",text:"the results."}]};
     return Response.json({id:"test",object:"chat.completion",model:body.model,created:1,
@@ -1123,3 +1131,134 @@ test("a fast plan correction that hits overload retains its instructions on the 
     assert.match(body.messages[0].content,/dependency is missing or circular.*JSON object matching this schema/s);
   }
 });
+
+test("a length-limited pinned OpenRouter plan retries compactly with a bounded budget and accounts for both replies",async t=>{
+  const route={...model("openrouter","openrouter/free"),maxOutput:2048};
+  const {session}=setup(t,{models:[route,gemini]});
+  session.permittedModels=[{id:route.id,provider:route.provider}];
+  session.hooks.numberedModels=true;
+  const sent:string[]=[];
+  t.mock.method(globalThis,"fetch",async (url:string,init:RequestInit)=>{
+    assert.equal(url,registry.get("openrouter")!.endpoint+"/chat/completions");
+    sent.push(String(init.body));
+    const cut=sent.length===1;
+    return Response.json({id:"fixture",created:1,model:"routed/model:free",object:"chat.completion",
+      choices:[{index:0,message:{role:"assistant",content:cut?'{"product":"truncated-private':JSON.stringify(matrixPlan)},
+        finish_reason:cut?"length":"stop"}],usage:{prompt_tokens:20,completion_tokens:cut?2048:100,total_tokens:cut?2068:120}});
+  });
+  assert.equal((await generateSpecification("Implement sum",session,"")).product,matrixPlan.product);
+  assert.equal(sent.length,2);
+  const [first,second]=sent.map(x=>JSON.parse(x));
+  assert.equal(second.max_tokens,2048);
+  assert.deepEqual(first.response_format,second.response_format);
+  assert.deepEqual(first.messages.at(-1),second.messages.at(-1));
+  assert.ok(sent[1]!.length<sent[0]!.length);
+  assert.deepEqual(second.reasoning,{effort:"low"});
+  assert.match(sent[1]!,/cut short/);
+  assert.doesNotMatch(sent[1]!+JSON.stringify(session.history),/truncated-private/);
+  assert.equal(session.history[1]?.outputIssue,"output-limit");
+  assert.equal(session.history[2]?.reason,"compact-plan");
+  assert.equal(session.reportedTokens,2188);
+});
+
+test("Auto abandons repeated incomplete plans and rebuilds a fresh request for the next provider",async t=>{
+  const {session}=setup(t,{models:[model("openrouter","openrouter/free"),gemini]});
+  session.hooks.numberedModels=true;
+  const sent:string[]=[];
+  t.mock.method(globalThis,"fetch",async (_url:string,init:RequestInit)=>{
+    const body=JSON.parse(String(init.body));
+    sent.push(body.model);
+    if(body.model==="openrouter/free")return events([{id:"cut",model:body.model,created:1,
+      choices:[{index:0,delta:{role:"assistant",content:JSON.stringify(matrixPlan)},finish_reason:null}]}],false);
+    assert.equal(body.reasoning,undefined);
+    assert.doesNotMatch(String(init.body),/cut short/);
+    return Response.json({candidates:[{content:{role:"model",parts:[{thought:true,text:"private"},
+      {text:JSON.stringify(matrixPlan)}]},finishReason:"STOP"}]});
+  });
+  assert.equal((await generateSpecification("Implement sum",session,"")).product,matrixPlan.product);
+  assert.deepEqual(sent,["openrouter/free","openrouter/free",gemini.id]);
+  assert.deepEqual(session.history.filter(e=>e.event==="failure").map(e=>e.outputIssue),["incomplete","incomplete"]);
+});
+
+test("native refusals, unfinished actions, ambiguous replies and foreign formats cannot enter validation as proposals",async()=>{
+  const {decodeResponse}=await import("./compatibility.js");
+  const action={type:"function_call",name:"create_file",call_id:"id",arguments:"{}"};
+  const completed={object:"response",status:"completed",output:[action]};
+  const cases:[string,object,string][]=[
+    ["openai",{...completed,status:"incomplete",incomplete_details:{reason:"max_output_tokens"}},"output-limit"],
+    ["xai",{...completed,output:[action,{type:"message",role:"assistant",content:[{type:"refusal"}]}]},"blocked"],
+    ["openai",{...completed,output:[action,action]},"invalid-tool"],
+    ["openrouter",{...completed,choices:[]},"response-format"],
+    ["groq",completed,"response-format"],
+    ["gemini",{candidates:[{finishReason:"SAFETY"}]},"blocked"],
+    ["gemini",{candidates:[{finishReason:"MAX_TOKENS"}]},"output-limit"],
+    ["gemini",{candidates:[{finishReason:"MALFORMED_FUNCTION_CALL"}]},"invalid-tool"],
+    ["ollama",{done:false,message:{role:"assistant",content:"incomplete"}},"incomplete"],
+  ];
+  for(const [provider,body,issue] of cases)await assert.rejects(
+    decodeResponse(Response.json(body),{provider,stream:false,structured:false,tools:true}),{issue});
+});
+
+test("Responses inputs carry tool results by call ID and keep provider-specific options out of history",async()=>{
+  const {responsesRequest}=await import("./provider-formats.js");
+  const input=responsesRequest({model:"gpt-5-codex",max_completion_tokens:300,messages:[
+    {role:"developer",content:"Instructions"},{role:"user",content:[{type:"text",text:"Calculate"}]},
+    {role:"assistant",tool_calls:[{id:"call_1",function:{name:"calculator",arguments:"{}"}}]},
+    {role:"tool",tool_call_id:"call_1",content:"42"}],
+    tool_choice:{type:"function",function:{name:"calculator"}}});
+  assert.deepEqual(input.input,[{role:"developer",content:"Instructions"},{role:"user",content:[{type:"input_text",text:"Calculate"}]},
+    {type:"function_call",call_id:"call_1",name:"calculator",arguments:"{}"},
+    {type:"function_call_output",call_id:"call_1",output:"42"}]);
+  assert.deepEqual(input.tool_choice,{type:"function",name:"calculator"});
+  assert.equal(input.store,false);
+});
+
+for(const route of [model("openai","gpt-5-codex"),{...model("xai","grok-fixture"),protocol:"responses" as const},
+  gemini,local,model("ollama-cloud","ollama-cloud/remote:8b")]){
+  test("native replies through Ask, Plan, approved Build and Node verification on "+route.provider,async t=>{
+    const {answerQuestion}=await import("../desktop/questions.js");
+    const {bindModelKeys}=await import("./providers.js");
+    const {provider}=route;
+    const {session,root,gateway}=setup(t,{models:[{...route,tasks:[...route.tasks,"inspect","debug"]}],allowedProviders:[provider]});
+    gateway.config.providerOptions[provider]={workspaces:[session.workspace],unbilled:true,enabled:true,concurrency:1};
+    if(provider!=="ollama")t.after(bindModelKeys(gateway.config.models[0]!,["offline-native-key"],0));
+    session.hooks.numberedModels=true;
+    let turn=0;
+    t.mock.method(globalThis,"fetch",async(url:string,init:RequestInit)=>{
+      if(url.endsWith("/api/show"))return Response.json({capabilities:["completion","tools"]});
+      const body=JSON.parse(String(init.body));
+      const responses=provider==="openai" || provider==="xai";
+      assert.equal(url,registry.get(provider)!.endpoint+(responses?"/responses":"/chat/completions"));
+      assert.equal(init.redirect,"error");
+      turn++;
+      const text=turn===1?"Ready":JSON.stringify(matrixPlan);
+      const fn={name:"create_file",arguments:turn===3?{path:"sum.cjs",content:"module.exports=(a,b)=>a+b;"}:
+        {path:"sum.test.cjs",content:'const test=require("node:test"),a=require("node:assert/strict");test("R1 addition",()=>a.equal(require("./sum.cjs")(2,3),5));'}};
+      if(responses){
+        assert.equal(body.store,false);
+        assert.equal(body.stream,false);
+        assert.ok(body.max_output_tokens>0 && body.input.length>=1);
+        assert.equal(body.messages,undefined);
+        if(turn===2)assert.equal(body.text.format.type,"json_schema");
+        if(turn>2)assert.ok(body.tools.some((tool:{name:string})=>tool.name==="create_file"));
+        return Response.json({object:"response",status:"completed",output:[{type:"reasoning",summary:[]},
+          turn<=2?{type:"message",role:"assistant",content:[{type:"output_text",text}]}:
+            {type:"function_call",call_id:"call_"+turn,name:fn.name,arguments:JSON.stringify(fn.arguments)}],
+          usage:{input_tokens:20,output_tokens:5,total_tokens:25}});
+      }
+      if(provider==="gemini")return Response.json({candidates:[{finishReason:"STOP",content:{role:"model",parts:[
+        {thought:true,text:"private thoughts"},turn<=2?{text}:{functionCall:{name:fn.name,args:fn.arguments,id:"fc_"+turn},thoughtSignature:"private signature"}]}}],
+        usageMetadata:{promptTokenCount:20,candidatesTokenCount:3,thoughtsTokenCount:2,totalTokenCount:25}});
+      return Response.json({done:true,done_reason:"stop",message:{role:"assistant",thinking:"private thoughts",
+        ...(turn<=2?{content:text}:{content:"",tool_calls:[{function:fn}]})},prompt_eval_count:20,eval_count:5});
+    });
+    assert.equal(await answerQuestion("What is here?",{summary:"fixture",excerpts:[]},session,AbortSignal.timeout(15000)),"Ready");
+    const planner=new Planner();
+    const plan=await planner.createSpecification("Add two numbers",session);
+    const result=await planner.runPlan(plan.id,async()=>true,root,{routing:session});
+    assert.equal(result.status,"completed",JSON.stringify([session.history,result.steps]));
+    assert.equal(turn,4);
+    assert.equal(session.reportedTokens,100);
+    assert.doesNotMatch(JSON.stringify(result),/private thoughts|private signature|offline-native-key/);
+  });
+}

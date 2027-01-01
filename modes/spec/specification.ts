@@ -2,6 +2,12 @@ import { z } from "zod";
 import { planProblems, type PlanProblem } from "../../ai/model-errors.js";
 import { redact } from "../../ai/providers.js";
 
+// Convert provider spellings only. Keep traversal, drive paths and empty
+// segments visible to the strict schema and the exact write allowlist.
+export function targetPath(value:string){
+  return value.replaceAll("\\","/").replace(/^\.\//,"");
+}
+
 const line=z.string().trim().min(1).max(600).regex(/^[^\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]+$/);
 const file=z.string().max(170).regex(/^(?:[A-Za-z0-9_][\w.-]*\/)*[A-Za-z0-9_][\w.-]*\.[a-zA-Z0-9]+$/);
 const requirement=z.string().regex(/^R[1-9]\d?$/);
@@ -84,6 +90,16 @@ export function interfaceGap(goal:string,spec:Specification){
 
 export function checkCommand(spec:Specification) {
   return "node --test --test-reporter=tap "+spec.testFile;
+}
+
+// Pending targets are context for read-only probes. They never expand a
+// step's write allowlist. Files with verified baselines must stay present.
+export function pendingTargets(spec:Specification, steps:readonly {id:string}[]) {
+  const ids=new Set(steps.map(s=>s.id));
+  const locked=new Set(spec.reuse?.map(f=>f.path));
+  const files=spec.tasks.filter(t=>ids.has(t.id)).flatMap(t=>t.files);
+  if(ids.has("TESTS") && !spec.testHash)files.push(spec.testFile);
+  return files.filter(file=>!locked.has(file));
 }
 
 export function stepsFor(spec:Specification) {

@@ -1,5 +1,5 @@
 import {sourceIssue,contractIssue} from "../modes/spec/quality.js";
-import {profileFor} from "../ai/compatibility.js";
+import {needsCompleteTools} from "../ai/compatibility.js";
 import {generateText,generateObject,streamText,type ToolSet} from "ai";
 import {z} from "zod";
 import {resolveModel} from "../ai/client.js";
@@ -17,17 +17,19 @@ export async function checkCompatibility(session:RoutingSession,signal:AbortSign
     await session.request({purpose:"inspect",plainText:true,signal},async attempt=>{
       const reply=await generateText({model:await resolveModel(attempt),maxRetries:0,
         prompt:"KYRO compatibility check. Reply with the word ready.",abortSignal:attempt.signal,
-        maxOutputTokens:Math.min(attempt.model.maxOutput,512)});
+        maxOutputTokens:Math.min(attempt.model.maxOutput,1600)});
       attempt.usage(reply.usage);
+      if(reply.finishReason==="length")throw new InvalidOutput("output-limit");
       if(reply.finishReason!=="stop" || !reply.text.trim())throw new InvalidOutput("incomplete");
     });
     passed.push(stage);
     stage="Plan";
     const fallback=await session.request({purpose:"plan",structured:true,repairPlan:true,signal},async attempt=>{
       const reply=await generateObject({model:await resolveModel(attempt),schema:compactPlan,maxRetries:0,
-        system:"KYRO compatibility check. Produce a JSON plan with product, design, requirements, tasks and testFile.",
+        system:"KYRO compatibility check. Produce a JSON plan with product, design, requirements, tasks and testFile."+
+          (attempt.compactRetry?" The last reply was cut short. Return only the complete JSON in under 300 tokens.":""),
         prompt:"Plan a sum function with one requirement R1 and one task T1 in sum.cjs. Use dependencies [], requirements [\"R1\"] and sum.test.cjs as the test file.",
-        abortSignal:attempt.signal,maxOutputTokens:Math.min(attempt.model.maxOutput,1536),
+        abortSignal:attempt.signal,maxOutputTokens:attempt.model.maxOutput,
         experimental_repairText:async({text})=>/^\s*\x60{3}(?:json)?\s*(\{[\s\S]*\})\s*\x60{3}\s*$/i.exec(text)?.[1] ?? null});
       attempt.usage(reply.usage);
       if(!specificationSchema.safeParse({...reply.object,revision:1,parent:null,feedback:null,artifacts:false}).success)
@@ -42,8 +44,8 @@ export async function checkCompatibility(session:RoutingSession,signal:AbortSign
       const options={model:await resolveModel(attempt),maxRetries:0,
         prompt:"KYRO compatibility check. Call create_file once to propose sum.cjs. Export a named CommonJS function sum(a,b) that returns a+b. Supply the complete code. No prose.",
         tools:{create_file:{description:"Propose a new file for review",inputSchema:schema}} satisfies ToolSet,
-        abortSignal:attempt.signal,maxOutputTokens:Math.min(attempt.model.maxOutput,1024)};
-      const reply=profileFor(attempt.model.provider).completeTools ? await generateText(options) :
+        abortSignal:attempt.signal,maxOutputTokens:attempt.model.maxOutput};
+      const reply=needsCompleteTools(attempt.model.provider,true) ? await generateText(options) :
         streamText({...options,onError:()=>{}});
       if("fullStream" in reply)for await(const part of reply.fullStream){
         if(part.type==="error")throw part.error;

@@ -1,7 +1,7 @@
 import {randomUUID} from "node:crypto";
 import { failedPlannedProbe } from "../agent/target-probe.js";
 import type { Revision } from "../spec/generate.js";
-import { specificationSchema, stepsFor, trace, verifiedTarget, type Specification } from "../spec/specification.js";
+import { specificationSchema, stepsFor, pendingTargets, trace, verifiedTarget, type Specification } from "../spec/specification.js";
 import type { Recovery, TaskStore } from "../task-store.js";
 import { redact } from "../../ai/providers.js";
 import { RoutingSession, modelGateway } from "../../ai/model-gateway.js";
@@ -32,7 +32,10 @@ export function canRetrySpecification(record:ReturnType<TaskStore["inspect"]>){
   if(failed.id==="TESTS" && failed.error?.startsWith("Test setup failed."))return true;
   if(failed.error?.startsWith("Source validation failed."))return true;
   if(failed.error?.startsWith("create_file: already exists: "))return true;
-  const files=spec.tasks.find(t=>t.id===failed.id)?.files ?? (failed.id==="TESTS"?[spec.testFile]:[]);
+  // Older builds stopped when a tool inspected a file assigned to a
+  // subsequent step. Offer a new review only for targets still outstanding.
+  const files=pendingTargets(spec,data.steps.filter(s=>s.id===failed.id || s.status==="skipped"))
+    .filter(file=>!data.actions.some(a=>a.path===file && verifiedTarget(a)));
   if(failed.error && failedPlannedProbe(failed.error,files))return true;
   const last=data.history.at(-1);
   if(failed.error==="configuration" && last?.event==="failure" && last.httpStatus===400 &&

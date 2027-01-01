@@ -23,7 +23,7 @@ export class SchemaUnavailable extends ModelFailure {
 }
 
 // Persist only a fixed diagnostic, never the rejected response or tool arguments.
-export const outputIssues=["missing-tool","invalid-tool","incomplete","response-format","invalid-json","schema-mismatch","plan-constraints","repeated-tool","tool-history","blocked"] as const;
+export const outputIssues=["missing-tool","invalid-tool","incomplete","output-limit","response-format","invalid-json","schema-mismatch","plan-constraints","repeated-tool","tool-history","blocked"] as const;
 export type OutputIssue=typeof outputIssues[number];
 // These local explanations are safe for the sidebar, journal and correction prompt.
 export const planProblems={
@@ -146,7 +146,7 @@ export function classify(error: unknown, now: number, provider?: string): ModelF
     return new ModelFailure("network");
   if (["AI_InvalidToolInputError","AI_NoSuchToolError"].includes(String(e.name))) return new InvalidOutput("invalid-tool");
   if (e.name==="AI_NoObjectGeneratedError") {
-    if (e.finishReason==="length") return new InvalidOutput("incomplete");
+    if (e.finishReason==="length") return new InvalidOutput("output-limit");
     if (e.finishReason==="content-filter") return new InvalidOutput("blocked");
     if (record(e.cause).name==="AI_JSONParseError") return new InvalidOutput("invalid-json");
     if (record(e.cause).name==="AI_TypeValidationError") return new InvalidOutput("schema-mismatch");

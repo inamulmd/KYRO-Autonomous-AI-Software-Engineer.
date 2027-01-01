@@ -1,3 +1,4 @@
+import {normalizeEnvelope, responsesRequest, usesResponses} from "./provider-formats.js";
 import {readCompletionStream} from "./completion-stream.js";
 import { randomUUID } from "node:crypto";
 import { InvalidOutput, ModelFailure } from "./model-errors.js";
@@ -24,6 +25,12 @@ const profiles:Record<string,Profile>={
 export function profileFor(provider:string){
   if(!Object.hasOwn(profiles,provider))throw new ModelFailure("configuration");
   return profiles[provider]!;
+}
+
+// Reviewed builds and the model compatibility probe consume a complete proposal.
+// OpenRouter's SDK otherwise parses the same tool stream again after assembly.
+export function needsCompleteTools(provider:string,reviewed:boolean){
+  return profileFor(provider).completeTools || reviewed && provider==="openrouter";
 }
 
 // Tool input is validated locally with the original Zod schema. Drop only
@@ -91,6 +98,15 @@ export function encodeRequest(attempt:Attempt,raw:string,toolHistory?:ToolHistor
       delete body.max_completion_tokens;
     }
   }
+  // Spend less of the same output budget on internal reasoning after truncation.
+  // Do not send vendor-only parameters to unrelated compatibility endpoints.
+  if(attempt.compactRetry){
+    if(model.provider==="openrouter")body.reasoning={effort:"low"};
+    if(model.provider==="groq" && /^openai\/gpt-oss-/.test(model.id) ||
+      model.provider==="gemini" && /^gemini-(?:2\.5|3|4)[.-]/.test(model.id) ||
+      model.provider==="openai" && /^(?:gpt-5(?!.*(?:chat|pro))|o[34](?!-pro))/.test(model.id))
+      body.reasoning_effort="low";
+  }
   // Redact string values before encoding, leaving the authorization header untouched.
   let payload = JSON.stringify(body, (_key, value) => typeof value === "string" ? redact(value) : value);
   if(toolHistory){
@@ -98,7 +114,10 @@ export function encodeRequest(attempt:Attempt,raw:string,toolHistory?:ToolHistor
     wire.messages=toolHistory.prepare(attempt,wire.messages);
     payload=JSON.stringify(wire);
   }
-  return {payload,stream:body.stream===true,structured,liveText:attempt.purpose==="chat" && !structured};
+  const responses=usesResponses(model);
+  if(responses)payload=JSON.stringify(responsesRequest(JSON.parse(payload)));
+  return {payload,responses,provider:model.provider,model:body.model as string,usage:attempt.usage,
+    stream:body.stream===true,structured,tools:!!body.tools,liveText:attempt.purpose==="chat" && !structured};
 }
 
 function object(value:unknown):value is Record<string,unknown>{
@@ -146,7 +165,10 @@ function normalizeMessage(message:Record<string,unknown>,structured:boolean){
 
 // Streaming SDKs expect SSE even when an endpoint ignores stream=true.
 // Convert only a complete, single JSON choice. Never synthesize a finish reason.
-export async function decodeResponse(response:Response,request:{stream:boolean;structured:boolean;liveText?:boolean}){
+export async function decodeResponse(response:Response,request:{
+  stream:boolean;structured:boolean;liveText?:boolean;tools?:boolean;
+  provider?:string;model?:string;usage?:Attempt["usage"];
+}){
   if(!response.ok)return response;
   const type=response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
   let body:unknown;
@@ -168,24 +190,31 @@ export async function decodeResponse(response:Response,request:{stream:boolean;s
   headers.set("content-type","application/json");
   if(!object(body))throw new InvalidOutput("response-format");
   if(body.error)return reply(JSON.stringify(body));
-  if(!Array.isArray(body.choices) || body.choices.length!==1)throw new InvalidOutput("response-format");
-  const choice=body.choices[0];
+  const result=normalizeEnvelope(body,request.provider,request.model);
+  if(!Array.isArray(result.choices) || result.choices.length!==1)throw new InvalidOutput("response-format");
+  const choice=result.choices[0];
   if(!object(choice) || (choice.index!=null && choice.index!==0))throw new InvalidOutput("response-format");
   if(choice.error)throw {name:"AI_APICallError",statusCode:response.status,data:choice.error};
   if(!object(choice.message))throw new InvalidOutput("response-format");
-  if(choice.finish_reason==="content_filter")throw new InvalidOutput("blocked");
-  if(choice.finish_reason==="length" && (request.structured || choice.message.tool_calls || choice.message.function_call))
-    throw new InvalidOutput("incomplete");
+  if(choice.finish_reason==="content_filter" || choice.message.refusal)throw new InvalidOutput("blocked");
+  if(choice.finish_reason==="length" && (request.structured || request.tools || choice.message.tool_calls ||
+      choice.message.function_call || !choice.message.content)){
+    // The SDK never sees a rejected partial result. Count reported usage once here.
+    const u=result.usage;
+    if(object(u))request.usage?.({inputTokens:typeof u.prompt_tokens==="number"?u.prompt_tokens:undefined,
+      outputTokens:typeof u.completion_tokens==="number"?u.completion_tokens:undefined});
+    throw new InvalidOutput("output-limit");
+  }
   if(choice.finish_reason==="function_call" && choice.message.function_call)choice.finish_reason="tool_calls";
   if(typeof choice.finish_reason!=="string" || !["stop","tool_calls","length"].includes(choice.finish_reason))throw new InvalidOutput("response-format");
   normalizeMessage(choice.message,request.structured);
   if(choice.finish_reason==="tool_calls" && !(Array.isArray(choice.message.tool_calls) && choice.message.tool_calls.length))
     throw new InvalidOutput("missing-tool");
-  if(!request.stream)return reply(JSON.stringify(body));
+  if(!request.stream)return reply(JSON.stringify(result));
   const delta=choice.message;
   if(Array.isArray(delta.tool_calls))delta.tool_calls=delta.tool_calls.map((call,index)=>({...call,index}));
   headers.set("content-type","text/event-stream");
-  const {id,model,created,usage}=body;
+  const {id,model,created,usage}=result;
   const chunk=(part:unknown,finish:unknown,counts?:unknown)=>"data: "+JSON.stringify({
     id,model,created,object:"chat.completion.chunk",usage:counts,choices:[{index:0,delta:part,finish_reason:finish}],
   })+"\n\n";
