@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { planProblems, type PlanProblem } from "../../ai/model-errors.js";
 import { redact } from "../../ai/providers.js";
 
 const line=z.string().trim().min(1).max(600).regex(/^[^\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]+$/);
@@ -18,11 +19,11 @@ export const draftSchema=z.strictObject({
 export type Draft=z.infer<typeof draftSchema>;
 export const documents=["requirements.md","design.md","tasks.md"];
 
-function validGraph(draft:Draft) {
+export function graphProblem(draft:Draft):PlanProblem|undefined {
   const ids=new Set(draft.requirements.map(r=>r.id));
   const tasks=new Map(draft.tasks.map(t=>[t.id,t]));
-  if (ids.size!==draft.requirements.length || tasks.size!==draft.tasks.length) return false;
-  const paths=new Set(documents);
+  if (ids.size!==draft.requirements.length || tasks.size!==draft.tasks.length) return planProblems.ids;
+  const paths=new Set<string>();
   const covered=new Set<string>();
   const visiting=new Set<string>(),visited=new Set<string>();
   function visit(id:string):boolean {
@@ -36,19 +37,22 @@ function validGraph(draft:Draft) {
     return true;
   }
   for (const t of draft.tasks) {
-    if (!visit(t.id) || new Set(t.dependencies).size!==t.dependencies.length ||
-        new Set(t.requirements).size!==t.requirements.length) return false;
+    if (!visit(t.id)) return planProblems.dependencies;
+    if (new Set(t.dependencies).size!==t.dependencies.length ||
+        new Set(t.requirements).size!==t.requirements.length) return planProblems.references;
     for (const id of t.requirements) {
-      if (!ids.has(id)) return false;
+      if (!ids.has(id)) return planProblems.unknown;
       covered.add(id);
     }
   }
   for (const name of [draft.testFile,...draft.tasks.flatMap(t=>t.files)]) {
     const key=name.toLowerCase();
-    if (paths.has(key) || /(?:^|\/)(?:node_modules|dist|build|con|prn|aux|nul|com\d|lpt\d)(?:[./]|$)|\.\//i.test(key)) return false;
+    if (documents.includes(key) || /(?:^|\/)(?:node_modules|dist|build|con|prn|aux|nul|com\d|lpt\d)(?:[./]|$)|\.\//i.test(key)) return planProblems.reserved;
+    if (paths.has(key)) return key===draft.testFile.toLowerCase() ? planProblems.testFile : planProblems.duplicate;
     paths.add(key);
   }
-  return covered.size===ids.size && draft.tasks.every(t=>t.files.some(f=>!/\.(?:test|spec)\./i.test(f)));
+  if(covered.size!==ids.size)return planProblems.coverage;
+  if(draft.tasks.some(t=>t.files.every(f=>/\.(test|spec)\./i.test(f))))return planProblems.tests;
 }
 
 export const specificationSchema=draftSchema.extend({
@@ -57,7 +61,7 @@ export const specificationSchema=draftSchema.extend({
   testHash:z.string().regex(/^[a-f0-9]{64}$/).optional(),
   // Local evidence only. draftSchema excludes this field from model output.
   reuse:z.array(z.object({path:file,hash:z.string().regex(/^[a-f0-9]{64}$/)})).max(51).optional(),
-}).refine(validGraph,"Check dependencies, distinct files and requirement coverage")
+}).refine(spec=>!graphProblem(spec),"Check dependencies, distinct files and requirement coverage")
   .refine(spec=>!spec.reuse || (new Set(spec.reuse.map(f=>f.path)).size===spec.reuse.length &&
     spec.reuse.every(f=>f.path===spec.testFile || spec.tasks.some(t=>t.files.includes(f.path)))),"Invalid reuse targets")
   .refine(spec=>redact(JSON.stringify(spec))===JSON.stringify(spec),"Sensitive specification");

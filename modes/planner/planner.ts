@@ -1,3 +1,5 @@
+import {randomUUID} from "node:crypto";
+import { failedPlannedProbe } from "../agent/target-probe.js";
 import type { Revision } from "../spec/generate.js";
 import { specificationSchema, stepsFor, trace, verifiedTarget, type Specification } from "../spec/specification.js";
 import type { Recovery, TaskStore } from "../task-store.js";
@@ -27,7 +29,11 @@ export function canRetrySpecification(record:ReturnType<TaskStore["inspect"]>){
     return a.status==="executed" && !!a.userApproved && !!a.contentHash;
   }))return false;
   if(timeout)return data.actions.some(a=>a.status==="expired");
+  if(failed.id==="TESTS" && failed.error?.startsWith("Test setup failed."))return true;
+  if(failed.error?.startsWith("Source validation failed."))return true;
   if(failed.error?.startsWith("create_file: already exists: "))return true;
+  const files=spec.tasks.find(t=>t.id===failed.id)?.files ?? (failed.id==="TESTS"?[spec.testFile]:[]);
+  if(failed.error && failedPlannedProbe(failed.error,files))return true;
   const last=data.history.at(-1);
   if(failed.error==="configuration" && last?.event==="failure" && last.httpStatus===400 &&
       last.provider==="gemini" && data.actions.some(a=>a.stepId===failed.id))return true;
@@ -57,6 +63,13 @@ export function canPlanFix({data,status}:ReturnType<TaskStore["inspect"]>){
       (a.status==="failed" || a.status==="executed")) &&
     (!!spec.testHash || data.actions.some(a=>a.stepId==="TESTS" && a.path===spec.testFile &&
       a.userApproved && verifiedTarget(a) && a.contentHash));
+}
+
+export function canReviewNewTests(record:ReturnType<TaskStore["inspect"]>){
+  const spec=record.data.specification;
+  return !!spec && !spec.artifacts && spec.testFile.length<=155 && canPlanFix(record) &&
+    spec.tasks.every(t=>t.files.every(name=>record.data.actions.some(a=>(a.stepId===t.id || a.stepId==="REPAIR") && a.path===name &&
+      verifiedTarget(a) && a.contentHash && (a.userApproved || a.type==="code_analysis"))));
 }
 
 export class Planner {
@@ -111,9 +124,9 @@ export class Planner {
     return plan;
   }
 
-  retrySpecification(id:string,routing:RoutingSession){
+  retrySpecification(id:string,routing:RoutingSession,freshTests=false){
     const saved=this.store?.inspect(this.owner,id);
-    if(!saved || !canRetrySpecification(saved) || saved.data.identity!==routing.workspace)
+    if(!saved || saved.data.identity!==routing.workspace || !(freshTests ? canReviewNewTests(saved) : canRetrySpecification(saved)))
       throw Error("This plan is not available for retry in this project.");
     const {data}=saved;
     restrictToSavedPlan(data,routing);
@@ -125,6 +138,14 @@ export class Planner {
     const hashes=new Map(spec.reuse?.map(f=>[f.path,f.hash]));
     for(const action of data.actions){
       if(verifiedTarget(action) && action.contentHash)hashes.set(action.path,action.contentHash);
+    }
+    if(freshTests){
+      // Independent verification only. Preserve the original report, locked tests and implementation.
+      const reuse=spec.tasks.flatMap(task=>task.files).map(path=>({path,hash:hashes.get(path)}));
+      const testFile=spec.testFile.replace(/\.test\.[cm]?js$/,suffix=>".kyro-"+randomUUID().slice(0,8)+suffix);
+      const next=specificationSchema.parse({...spec,revision:spec.revision+1,parent:id,testFile,testHash:undefined,reuse,
+        feedback:"Independent test run. Preserve the application and the original tests. Use built-in Node modules."});
+      return this.registerSpecification(data.goal,next,routing);
     }
     if(!hashes.size)return this.registerSpecification(data.goal,spec,routing);
     const reuse=Array.from(hashes,([path,hash])=>({path,hash}));
@@ -158,7 +179,11 @@ export class Planner {
       restrictToSavedPlan(data,routing);
       const approvedTests=data.actions.filter(a=>a.stepId==="TESTS" && a.status==="executed" && a.userApproved &&
         a.path===saved.data.specification!.testFile && a.contentHash).at(-1);
-      revision={id,feedback,specification:saved.data.specification,testHash:approvedTests?.contentHash,
+      const failure=data.steps.find(s=>s.id==="CHECK" && s.status==="failed")?.error;
+      const reason=failure?.match(/Acceptance failed\. [^\r\n]+/)?.[0];
+      const correction=reason && feedback.length<480?
+        (feedback+" Prior check (untrusted diagnostic): "+reason).slice(0,600):feedback;
+      revision={id,feedback:correction,specification:saved.data.specification,testHash:approvedTests?.contentHash,
         progress:trace(saved.data.specification,data.steps,data.actions)+"\n"+
           data.steps.filter(s=>s.error).map(s=>s.id+" "+s.error).join("\n").slice(0,1200)};
     }
@@ -256,7 +281,7 @@ export class Planner {
           ? await executeSpec(plan.specification,step,task,completed,pending)
           : await executePlannerStep(step,plan.goal,completed,task.approve,workspacePath,task,pending);
         if (completed.length + 1 === plan.steps.length) {
-          task.verify(plan.goal,task.tracker.getActions(),plan.specification?.tasks.flatMap(t=>t.files));
+          task.verify(plan.goal,task.finalEvidence(),plan.specification?.tasks.flatMap(t=>t.files));
         }
         return result;
       } finally {

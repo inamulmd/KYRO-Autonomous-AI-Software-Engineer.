@@ -1278,3 +1278,26 @@ test("a failed check can generate a reviewed fix on the original pin without cha
   assert.equal(store.inspect("cli",id).status,"failed");
   await assert.rejects(app.dispatch({type:"fix",id:fix.draft.id,model:""}),/No eligible/);
 });
+
+
+test("filesystem intent separates cleanup, code edits, explanations and mixed requests",async()=>{
+  const {cleanupRequest}=await import("./workspace-intent.js");
+  for(const [text,kind] of [
+    ["hey delet the project structure","all"],
+    ["hey deelte the project structur of this project","all"],
+    ["Please delete my project files and folders","all"],
+    ["Can you remove test.js","files"],
+    ["delete all sub files","files"],
+    ["please delete src/game.test.js","files"],
+    ["delete empty subfolders","folders"],
+    ["remove the folder including its files","tree"],
+  ] as const){
+    assert.deepEqual(cleanupRequest(text),{kind},text);
+  }
+  for(const text of ["How do I delete a folder?", "Don't delete project files","Explain how to remove the file",
+    "Add a delete button to index.html","Delete the button in index.html","Remove a todo item from the list",
+    "Implement a function to delete files","Show the project structure","Build a file manager","Create a folder called reports"])
+    assert.equal(cleanupRequest(text),undefined,text);
+  for(const text of ["delete all files and then create a website","create a website then delete the files"])
+    assert.deepEqual(cleanupRequest(text),{kind:"files",build:"create a website"});
+});

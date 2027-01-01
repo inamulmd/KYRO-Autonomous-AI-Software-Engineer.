@@ -370,3 +370,66 @@ test("repeated temporary failures increase backoff and success resets the streak
   await session.request(request,async()=>true);
   assert.equal(gateway.health.get(a.id)?.consecutive,0);
 });
+
+test("OpenRouter plan response time only extends after HTTP 200 and respects cancellation",async()=>{
+  const {session}=setup({models:[{...free("router"),id:"openrouter/free"}]});
+  session.hooks.numberedModels=true;
+  const control=new AbortController();
+  const req={purpose:"plan" as const,...session.interactiveDeadline(control.signal,"plan")};
+  const started=Date.now();
+  await assert.rejects(session.request({...req,timeoutMs:60},async attempt=>{
+    attempt.headers(new Headers(),200);
+    return new Promise(()=>{});
+  }),/timeout/);
+  assert.ok(Date.now()-started<2000);
+  assert.equal(session.history.find(e=>e.event==="failure")?.localTimeout,true);
+  const fresh=new RoutingSession(new ModelGateway({models:[{...free("router"),id:"openrouter/free"}]}),{numberedModels:true});
+  await assert.rejects(fresh.request(req,async attempt=>{
+    attempt.headers(new Headers(),200);
+    control.abort();
+    return new Promise(()=>{});
+  }),/abort/i);
+  assert.equal(fresh.requests,1);
+});
+
+test("a slow invalid plan leaves enough of the original 90 seconds for one corrected backup",async t=>{
+  const {InvalidOutput}=await import("./model-errors.js");
+  const {bindModelKeys}=await import("./providers.js");
+  const {gateway,session,advance}=setup({models:[{...free("router"),id:"openrouter/free"},b]});
+  t.after(bindModelKeys(gateway.config.models[0]!,["offline-first-key","offline-second-key"],0));
+  session.permittedModels=[{id:"openrouter/free",provider:"openrouter"}];
+  session.hooks.numberedModels=true;
+  t.mock.timers.enable({apis:["Date"],now:Date.now()});
+  const req={purpose:"plan" as const,structured:true,repairPlan:true,...session.interactiveDeadline(undefined,"plan")};
+  assert.equal(req.deadline-Date.now(),90_000);
+  const result=await session.request(req,async attempt=>{
+    attempt.headers(new Headers(),200);
+    const ms=attempt.promptSchema ? 48_000 : 34_521;
+    advance(ms);
+    t.mock.timers.tick(ms);
+    if(!attempt.promptSchema)throw new InvalidOutput("plan-constraints");
+    return attempt.keyIndex;
+  });
+  assert.equal(result,1);
+  assert.equal(session.requests,2);
+  assert.equal(req.deadline-Date.now(),7479);
+  assert.deepEqual(session.history.map(e=>[e.event,e.keySlot]),[["selected",1],["failure",1],["retry",2]]);
+});
+
+test("Auto goes directly to the next model after a slow invalid plan without backup keys",async()=>{
+  const {InvalidOutput}=await import("./model-errors.js");
+  const {session,advance}=setup({models:[{...free("router"),id:"openrouter/free"},b]});
+  session.hooks.numberedModels=true;
+  const selected:string[]=[];
+  const result=await session.request({purpose:"plan",signal:request.signal,structured:true,repairPlan:true},async attempt=>{
+    selected.push(attempt.model.id);
+    attempt.headers(new Headers(),200);
+    if(attempt.model.id==="openrouter/free"){
+      advance(34_521);
+      throw new InvalidOutput("schema-mismatch");
+    }
+    return attempt.model.id;
+  });
+  assert.equal(result,b.id);
+  assert.deepEqual(selected,["openrouter/free",b.id]);
+});

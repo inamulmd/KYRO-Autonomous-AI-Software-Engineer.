@@ -1,4 +1,5 @@
-import { GeminiTools } from "./gemini-tools.js";
+import { profileFor } from "./compatibility.js";
+import { ToolHistory } from "./tool-history.js";
 import { generateText, streamText, tool, type ModelMessage } from "ai";
 import { z } from "zod";
 import { resolveModel } from "./client.js";
@@ -25,7 +26,7 @@ export async function askAI(
 ) {
   const signal = AbortSignal.timeout(120_000);
   const history: ModelMessage[] = [...messages];
-  const gemini=new GeminiTools();
+  const toolHistory=new ToolHistory();
   // Route each calculator follow-up separately so each request consumes budget.
   for (let step = 0; step < 5; step++) {
     const turn = await routing.request({
@@ -33,13 +34,13 @@ export async function askAI(
       minimumContext: Buffer.byteLength(JSON.stringify(history)) + 1024,
     }, async attempt => {
       const request = {
-        model: await resolveModel(attempt,gemini), abortSignal: attempt.signal,
+        model: await resolveModel(attempt,toolHistory), abortSignal: attempt.signal,
         maxOutputTokens: attempt.model.maxOutput, maxRetries: 0,
         system: "You are KYRO. Give concise, useful answers. Use the calculator for arithmetic.",
         messages: history, tools,
       };
-      const result=attempt.model.provider==="gemini" ?
-        await generateText({...request,include:{responseBody:true}}) :
+      const result=profileFor(attempt.model.provider).completeTools ?
+        await generateText({...request,include:{responseBody:attempt.model.provider==="gemini"}}) :
         streamText({...request,onError:()=>{}});
       // A credential can be split across deltas. Redact complete lines before display.
       let buffer = "";
@@ -58,7 +59,7 @@ export async function askAI(
       attempt.usage(await result.totalUsage);
       const reason = await result.finishReason;
       if ((reason === "tool-calls" || reason==="stop") && (await result.toolResults).length) {
-        if(!("fullStream" in result))gemini.remember(attempt,result.response.body,result.toolCalls);
+        toolHistory.remember(attempt,"fullStream" in result?undefined:result.response.body,await result.toolCalls);
         return { followUp: (await result.response).messages };
       }
       const answer = await result.text;

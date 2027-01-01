@@ -1,4 +1,4 @@
-import {outputIssues} from "../ai/model-errors.js";
+import {outputIssues, planProblems, requestIssues} from "../ai/model-errors.js";
 import {JobQueue} from "./queue/store.js";
 import { DailySpend, usd } from "../ai/task-routing.js";
 import { capture, ChangeReview, initializeCheckpoints } from "./git/checkpoints.js";
@@ -23,14 +23,18 @@ const step = z.object({
 const event = z.object({
   at: count, model: z.string(), event: z.enum(["selected","switch","retry","failure","paused","resumed"]),
   provider: z.string().optional(), previousProvider: z.string().optional(), keySlot: z.number().int().positive().optional(),
-  outputIssue: z.enum(outputIssues).optional(),
-  elapsedMs: count.optional(), httpStatus: count.min(400).max(599).optional(), localTimeout: z.boolean().optional(),
+  position: z.number().int().min(1).max(100).optional(),
+  billingScope: z.enum(["shared","key"]).optional(),
+  planIssue: z.enum(planProblems).optional(),
+  outputIssue: z.enum(outputIssues).optional(), requestIssue: z.enum(requestIssues).optional(),
+  elapsedMs: count.optional(), httpStatus: count.min(200).max(599).optional(),
+  providerCode: count.min(400).max(599).optional(), localTimeout: z.boolean().optional(),
   reason: z.string().optional(), from: z.string().optional(), retryAt: count.optional(),
 });
 const digest = z.string().regex(/^[0-9a-f]{64}$/);
 const action = z.object({
   id: z.string().uuid(), stepId: z.string(), timestamp: count, path: z.string(),
-  type: z.enum(["code_analysis","file_create","file_modify","file_delete","folder_create","tool_execute"]),
+  type: z.enum(["code_analysis","file_create","file_modify","file_delete","folder_create","folder_delete","tool_execute"]),
   status: z.enum(["pending","approved","running","executed","failed","cancelled","expired","rejected"]),
   userApproved: z.boolean().optional(), evidence: z.string().optional(),
   toolCallId: z.string().optional(), effectHash: digest, contentHash: digest.optional(),

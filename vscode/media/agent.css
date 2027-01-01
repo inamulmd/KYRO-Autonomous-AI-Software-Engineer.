@@ -1,13 +1,18 @@
 :root {
   color-scheme: light dark;
   --edge:var(--vscode-panel-border,var(--vscode-widget-border,#7f7f7f44));
-  --sub:var(--vscode-descriptionForeground);
+  --sub:var(--vscode-descriptionForeground,inherit);
   --accent:var(--vscode-textLink-foreground);
   --surface:var(--vscode-editor-background);
   --tint:color-mix(in srgb,var(--accent) 9%,transparent);
 }
 *{box-sizing:border-box}
-body{display:flex;flex-direction:column;height:100vh;padding:0;background:var(--vscode-sideBar-background);color:var(--vscode-foreground);line-height:1.52}
+body{display:flex;flex-direction:column;height:100vh;margin:0;padding:0;background:var(--vscode-sideBar-background);color:var(--vscode-foreground);font:var(--vscode-font-size,13px)/1.52 var(--vscode-font-family,system-ui,sans-serif)}
+svg{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round;stroke-width:1.65}
+.tool{border-color:transparent;display:inline-grid;place-items:center;flex:none;width:28px;height:28px;padding:0;color:var(--sub)}
+.tool:hover{color:var(--vscode-foreground)}
+.tool.send{margin-left:auto;border-radius:50%;background:var(--vscode-foreground);border-color:transparent;color:var(--vscode-editor-background)}
+.tool.send:hover:enabled{background:var(--vscode-button-background);color:var(--vscode-button-foreground)}
 button,textarea,select{font:inherit;color:inherit;border-radius:5px;min-width:0}
 button,select{cursor:pointer;line-height:1.35;padding:6px 9px;background:transparent;border:1px solid var(--edge)}
 button:hover{background:var(--vscode-toolbar-hoverBackground)}
@@ -18,29 +23,38 @@ button.primary:hover{background:var(--vscode-button-hoverBackground)}
 button.link{border:0;color:var(--accent);padding:5px}
 button.plain{border-color:transparent;padding:4px 6px}
 select,option{background:var(--vscode-dropdown-background);color:var(--vscode-dropdown-foreground)}
-header{padding:8px 12px;border-bottom:1px solid var(--edge)}
+header{padding:5px 10px 7px;border-bottom:1px solid var(--edge)}
+header .project{display:flex;align-items:center;gap:7px;font-weight:600}
+header .project svg{color:var(--sub)}
+header .threads{margin-top:4px}
+header select{padding:4px 6px;background:transparent;border-color:transparent;text-overflow:ellipsis}
+header select:hover{background:var(--vscode-toolbar-hoverBackground)}
+header .threads .tool{opacity:.75}
 .row{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .nowrap{flex-wrap:nowrap}
 .flex{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left}
-header select{width:100%;margin-top:7px}
 header,footer,section{flex:none}
 #notice:not(:empty){padding:8px 12px;overflow:auto;max-height:23vh;background:var(--vscode-inputValidation-errorBackground);color:var(--vscode-errorForeground);overflow-wrap:anywhere}
-main{padding:12px 14px 20px;flex:1;overflow:auto;min-height:50px;overflow-wrap:anywhere}
+main{padding:12px 14px;flex:1;overflow:auto;min-height:42px;overflow-wrap:anywhere}
+main:has(.welcome){display:flex}
 h2{font-size:1.25em;line-height:1.35;margin:6px 0 8px}
 h3{font-size:1em;margin:14px 0 5px}
 p{margin:4px 0 10px;white-space:pre-wrap}
 small,.dim{color:var(--sub);font-size:.92em}
 .kicker{font-size:.82em;letter-spacing:1.25px;font-weight:700;color:var(--accent);text-transform:uppercase;margin-bottom:4px}
-.welcome{margin:5vh 0 24px}
-.brand{width:38px;height:38px;display:grid;place-items:center;background:linear-gradient(145deg,#c1aeff,#75e9d0);color:#202136;font-weight:900;font-size:21px;border-radius:10px;margin-bottom:15px}
+.welcome{margin:auto;max-width:300px;min-width:0;text-align:center;padding:10px}
+.welcome h2{font-size:1.42em;font-weight:600;letter-spacing:-.02em}
+.welcome p{margin-bottom:5px}
+.brand{width:34px;height:34px;display:grid;place-items:center;background:linear-gradient(145deg,#c1aeff,#75e9d0);color:#202136;font-weight:850;font-size:21px;border-radius:10px;margin:0 auto 15px}
 .list{display:flex;align-items:center;gap:7px;text-align:left;width:100%;padding:10px;margin:6px 0;white-space:normal;overflow-wrap:anywhere}
-.card,.chat{padding:10px 12px;background:var(--surface);border:1px solid var(--edge);border-radius:8px;margin:10px 0}
-.chat{white-space:pre-wrap;user-select:text}
-.chat.user{background:var(--tint)}
-.chat.assistant{padding:6px 2px;background:transparent;border:0}
-.chat.notice{color:var(--vscode-editorWarning-foreground)}
-.name{font-weight:650;font-size:.93em;margin-bottom:5px}
-.assistant .name,.ok{color:var(--vscode-testing-iconPassed,#4bb284)}
+.chat{white-space:pre-wrap;user-select:text;margin:4px 0 18px}
+.chat:last-child{margin-bottom:4px}
+.chat.user{background:var(--vscode-chat-requestBubbleBackground,var(--tint));padding:9px 12px;border-radius:14px 14px 4px 14px;max-width:92%;width:fit-content;margin-left:auto}
+.chat.assistant{padding:0 2px;line-height:1.6}
+.chat.notice{color:var(--vscode-editorWarning-foreground);border-left:2px solid currentColor;padding-left:10px}
+.name{font-weight:600;font-size:.9em;letter-spacing:.04em;margin-bottom:6px}
+.assistant .name{color:var(--sub)}
+.ok{color:var(--vscode-testing-iconPassed,#4bb284)}
 .bad{color:var(--vscode-errorForeground)}
 .step{padding:10px 0;border-bottom:1px solid var(--edge)}
 .step strong{font-family:var(--vscode-editor-font-family);color:var(--accent)}
@@ -49,15 +63,48 @@ pre span{display:block}
 .plus{background:var(--vscode-diffEditor-insertedLineBackground,#36a66e22)}
 .minus{background:var(--vscode-diffEditor-removedLineBackground,#b73a5225)}
 section:not(:empty){padding:10px 12px;border-top:1px solid var(--edge);max-height:33vh;overflow:auto}
-footer{padding:8px 12px 12px}
+footer{padding:5px 10px 9px}
 footer:empty{padding:0}
-.composer{background:var(--vscode-input-background);border:1px solid var(--vscode-input-border,var(--edge));border-radius:9px;padding:7px}
+.shortcuts{display:grid;gap:4px;margin-bottom:9px}
+.shortcut{display:flex;align-items:center;gap:9px;border-color:transparent;border-radius:7px;text-align:left;padding:7px 10px}
+.shortcut svg{color:var(--sub)}
+.shortcuts.compact{display:flex;gap:5px;justify-content:flex-start;margin-bottom:7px;flex-wrap:wrap}
+.compact .shortcut{border:1px solid var(--edge);border-radius:16px;padding:5px 9px;gap:5px;font-size:.94em}
+.compact .shortcut svg{width:14px;height:14px}
+.mode-guide{display:block;margin:0 3px 8px;color:var(--sub);font-size:.9em;line-height:1.4}
+.mode-guide strong{color:var(--vscode-foreground);font-weight:600}
+.mode-suggestion:not(:empty){padding:8px 10px;margin-bottom:7px;border-radius:8px;background:var(--tint);max-height:28vh;overflow:auto}
+.mode-suggestion p{margin:0 0 6px}
+.mode-suggestion button{font-size:.94em;padding:5px 7px}
+.composer{background:var(--vscode-input-background);border:1px solid var(--vscode-input-border,var(--edge));border-radius:13px;padding:8px}
 .composer:focus-within{border-color:var(--vscode-focusBorder)}
-textarea{background:transparent;color:var(--vscode-input-foreground);display:block;resize:vertical;width:100%;border:0;padding:5px;min-height:55px;height:78px;max-height:25vh;outline:0!important}
+textarea{display:block;resize:vertical;width:100%;border:0;padding:4px 5px;min-height:44px;height:70px;max-height:25vh;background:transparent;color:var(--vscode-input-foreground);outline:0!important}
 textarea::placeholder{color:var(--vscode-input-placeholderForeground)}
-footer select{padding:4px;font-size:.93em}
-footer .row{gap:4px}
-footer .hint{display:block;padding-top:6px;text-align:center}
+footer select{padding:4px 3px;font-size:.93em;border-color:transparent;border-radius:6px;background:transparent;color:var(--vscode-input-foreground);text-overflow:ellipsis}
+footer select:hover{background:var(--vscode-toolbar-hoverBackground)}
+footer .row{gap:4px;margin-top:3px}
+footer .hint{display:block;padding-top:6px;text-align:center;color:var(--sub);font-size:.87em}
+footer .hint .link{padding:0}
 details{padding:10px 0}
+.routing .route{padding:6px 8px;margin:4px 0;border-left:2px solid var(--edge);font-size:.94em}
+.routing .route strong{font-weight:500}
+.routing .route:has(.bad){border-left-color:var(--vscode-errorForeground)}
 summary{cursor:pointer;color:var(--accent)}
-@media(max-height:460px){.welcome{margin-top:0}textarea{height:44px;min-height:36px}.hint{display:none!important}header select{margin-top:2px}footer{padding:4px 10px}}
+@media(max-width:285px){
+  .compact .shortcut{padding:4px 6px;gap:3px}
+  header,footer{padding-left:6px;padding-right:6px}
+  .row{gap:3px}
+}
+@media(max-width:230px){.compact .shortcut svg{display:none}}
+@media(max-height:460px){
+  .welcome{padding:0}.brand{display:none}
+  textarea{height:44px;min-height:34px}
+  .hint{display:none!important}header select{margin-top:0}footer{padding-top:3px;padding-bottom:5px}
+  .shortcut{padding:3px 7px}
+}
+@media(max-height:330px){
+  .welcome p{display:none}
+  .shortcuts:not(.compact){display:flex;gap:3px;justify-content:center}
+  .shortcuts:not(.compact) .shortcut{font-size:.85em;line-height:1.2;text-align:center}
+  .shortcuts:not(.compact) svg{display:none}
+}

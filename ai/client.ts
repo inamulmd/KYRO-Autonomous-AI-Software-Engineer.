@@ -3,10 +3,11 @@ import { createOpenRouter } from "@openrouter/ai-sdk-provider";
 import { createOpenAI } from "@ai-sdk/openai";
 import type { LanguageModel } from "ai";
 import type { Attempt } from "./model-gateway.js";
-import type { GeminiTools } from "./gemini-tools.js";
+import type { ToolHistory } from "./tool-history.js";
 import { isFree, priced } from "./model-pool.js";
 import { ModelFailure } from "./model-errors.js";
-import { credential, redact, registry } from "./providers.js";
+import { encodeRequest, decodeResponse } from "./compatibility.js";
+import { credential, registry } from "./providers.js";
 
 async function checkLocal({model, signal, purpose, requiresTools}: Attempt) {
   const response = await fetch("http://127.0.0.1:11434/api/show", {
@@ -25,7 +26,7 @@ async function checkLocal({model, signal, purpose, requiresTools}: Attempt) {
   }
 }
 
-export async function resolveModel(attempt: Attempt, geminiTools?:GeminiTools): Promise<LanguageModel> {
+export async function resolveModel(attempt: Attempt, toolHistory?:ToolHistory): Promise<LanguageModel> {
   const {model, signal} = attempt;
   const provider = registry.get(model.provider);
   if (!provider || (!isFree(model) && !priced(model)) || !attempt.authorize()) throw new ModelFailure("configuration");
@@ -42,25 +43,11 @@ export async function resolveModel(attempt: Attempt, geminiTools?:GeminiTools): 
     if (endpoint !== provider.endpoint + "/chat/completions" || typeof init?.body !== "string") {
       throw new ModelFailure("configuration");
     }
-    const body = JSON.parse(init.body);
-    if (body.model !== model.id) throw new ModelFailure("configuration");
-    if (provider.local || model.provider === "gemini") {
-      if (body.max_completion_tokens !== undefined) {
-        body.max_tokens = body.max_completion_tokens;
-        delete body.max_completion_tokens;
-      }
-    }
-    // Redact string values before encoding, leaving the authorization header untouched.
-    let payload = JSON.stringify(body, (_key, value) => typeof value === "string" ? redact(value) : value);
-    if(model.provider==="gemini" && geminiTools){
-      const wire=JSON.parse(payload);
-      wire.messages=geminiTools.prepare(attempt,wire.messages);
-      payload=JSON.stringify(wire);
-    }
+    const request=encodeRequest(attempt,init.body,toolHistory);
     sent=true;
-    const response = await fetch(endpoint, {...init, body:payload, signal, redirect:"error"});
+    const response = await fetch(endpoint, {...init, body:request.payload, signal, redirect:"error"});
     attempt.headers(response.headers,response.status);
-    return response;
+    return decodeResponse(response,request);
   };
   const options = {baseURL:provider.endpoint, apiKey, fetch:transport};
   if (model.provider === "openrouter") return createOpenRouter(options)(model.id);

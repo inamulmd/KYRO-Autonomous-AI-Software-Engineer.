@@ -5,6 +5,7 @@ export type ActionType =
   | "file_modify"
   | "file_delete"
   | "folder_create"
+  | "folder_delete"
   | "code_analysis"
   | "tool_execute";
 
@@ -84,6 +85,7 @@ export function isMutationType(t: ActionType): boolean {
     t === "file_modify" ||
     t === "file_delete" ||
     t === "folder_create" ||
+    t === "folder_delete" ||
     t === "tool_execute"
   );
 }

@@ -1,4 +1,4 @@
-import {registry} from "../ai/providers.js";
+import {ollamaCloudId,registry} from "../ai/providers.js";
 import {z} from "zod";
 
 const catalog=z.object({data:z.array(z.object({id:z.string(),active:z.boolean().optional()}))});
@@ -6,7 +6,7 @@ const geminiCatalog=z.object({models:z.array(z.object({name:z.string()}))});
 const keyInfo=z.object({data:z.object({is_free_tier:z.boolean()})});
 
 // Fixed metadata URLs only. Keep raw provider responses in the worker.
-export async function checkProvider(provider:"openrouter"|"gemini"|"groq",model:string,secret:string,signal:AbortSignal){
+export async function checkProvider(provider:"openrouter"|"gemini"|"groq"|"openai"|"xai"|"ollama-cloud",model:string,secret:string,signal:AbortSignal){
   const started=Date.now();
   const endpoint=registry.get(provider)!.endpoint;
   const bearer={Authorization:"Bearer "+secret};
@@ -35,6 +35,16 @@ export async function checkProvider(provider:"openrouter"|"gemini"|"groq",model:
     return {response,body};
   }
   try{
+    if(provider==="ollama-cloud"){
+      // The model list is public. Check authentication separately, without
+      // generating tokens or reading, storing or returning balance details.
+      const response=await fetch("https://ollama.com/api/balance",{headers:bearer,redirect:"error",signal,cache:"no-store"});
+      await response.body?.cancel();
+      signal.throwIfAborted();
+      if(!response.ok)return failed(response.status,null);
+      accepted=true;
+      model=ollamaCloudId(model);
+    }
     if(provider==="openrouter"){
       const {response,body}=await read(endpoint+"/key",bearer);
       if(!response.ok)return failed(response.status,body);
@@ -43,7 +53,7 @@ export async function checkProvider(provider:"openrouter"|"gemini"|"groq",model:
     }
     const {response,body}=provider==="gemini" ?
       await read("https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000",{"x-goog-api-key":secret}) :
-      await read(endpoint+"/models",provider==="openrouter"?{}:bearer);
+      await read(endpoint+"/models",accepted?{}:bearer);
     if(!response.ok)return failed(response.status,body);
     let listed:boolean;
     if(provider==="gemini"){

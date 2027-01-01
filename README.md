@@ -1,6 +1,6 @@
 # KYRO
 
-A local TypeScript AI coding assistant with VS Code, desktop, CLI and Telegram interfaces. It supports OpenRouter, Google Gemini, Groq and local Ollama, an Agent with file/shell tools, and a Planner that breaks a goal into dependent steps and executes them with approval for staged changes.
+A local TypeScript AI coding assistant with VS Code, desktop, CLI and Telegram interfaces. It supports OpenAI GPT, xAI Grok, OpenRouter, Google Gemini, Groq, Ollama Cloud and local Ollama, an Agent with file/shell tools, and a Planner that breaks a goal into dependent steps and executes them with approval for staged changes.
 
 > **Status:** Early MVP / active development. Core flows have been exercised locally, but this is not a production-hardened or sandboxed code-execution service.
 
@@ -47,11 +47,12 @@ Create a file named `.env` in the repository root. Do not commit this file or sh
 OPENROUTER_API_KEY=
 GEMINI_API_KEY=
 GROQ_API_KEY=
+OLLAMA_API_KEY=
 TELEGRAM_BOT_TOKEN=your_telegram_bot_token
 TELEGRAM_ALLOWED_USER_ID=your_numeric_telegram_user_id
 ```
 
-- Leave unused keys blank. The default pool uses `OPENROUTER_API_KEY`. Gemini and Groq also require explicit workspace and billing settings below. Ollama needs no cloud key.
+- Leave unused keys blank. The default pool uses `OPENROUTER_API_KEY`. Gemini, Groq and Ollama Cloud also require explicit workspace and billing settings below. Local Ollama needs no key.
 - `TELEGRAM_BOT_TOKEN` is required to start Telegram mode.
 - `TELEGRAM_ALLOWED_USER_ID` should be the numeric Telegram user ID allowed to control the bot. Set it before using `/plan`.
 
@@ -456,7 +457,7 @@ Choose an empty destination folder for a new project. Review every proposed acti
 
 ## Model routing for chat, Agent and Planner
 
-KYRO starts in **FREE_ONLY** mode with a USD 0 spending limit. It uses OpenRouter's free router first. With the default configuration, a model-specific rate limit, temporary overload, unsupported capability, timeout or context error can trigger one lookup of the public model catalog. KYRO selects eligible zero-priced `:free` variants for fallback. A shared quota or provider outage moves the next attempt to a compatible authorized provider, if available. Authentication, permission, billing and configuration errors stop it. Chat checks every calculator follow-up against the same routing policy and request budget.
+KYRO starts in **FREE_ONLY** mode with a USD 0 spending limit. It uses OpenRouter's free router first. With the default configuration, a model-specific rate limit, temporary overload, unsupported capability, timeout or context error can trigger one lookup of the public model catalog. KYRO selects eligible zero-priced `:free` variants for fallback. A shared quota or provider outage moves the next attempt to a compatible authorized provider, if available. Authentication and permission errors stop it. Desktop Auto can move past a configuration error to a different authorized free provider. [VS Code Auto](vscode/README.md#set-the-auto-order) follows your numbered models and can switch after a configuration error or provider HTTP 402, skipping a rejected billing key or a shared billing restriction. Other clients stop on billing errors. CLI, Telegram and pinned requests stop on configuration errors. Chat checks every calculator follow-up against the same routing policy and request budget.
 
 Enter these commands at the CLI mode prompt or in the owner-authorized Telegram chat. Settings apply to the running process. Separate launches use the same environment configuration.
 
@@ -498,7 +499,8 @@ npx tsx index.ts wakeup
 - `ollama` uses the [local API](https://docs.ollama.com/api/openai-compatibility) at `127.0.0.1:11434`. Start the server with [cloud features disabled](https://docs.ollama.com/faq) using `OLLAMA_NO_CLOUD=1`. Choose a small installed quantized model for a 16 GB laptop. KYRO checks local metadata before sending a prompt and rejects models marked as remote. List only tasks the model can handle in `tasks`. The example limits it to chat, inspection, documentation and planning.
 - Set `localOnly: true` to keep all inference local or use `localWorkspaces` for selected directories. KYRO also blocks cloud inference in descendants and in parent workspaces that could read those directories. A conversation or task that uses the local-only lock keeps it until it ends. `privacyFirst: true` allows cloud fallback. For confidential projects use the CLI, since Telegram itself receives submitted goals and approval details.
 - Each enabled cloud destination can receive the prompt, prior tool calls, source excerpts and execution evidence for that workspace. Redaction handles configured keys and common secret patterns. Keep sensitive files out of model-accessible directories.
-- Provider priority defaults to OpenRouter, Gemini, Groq, then Ollama. Compatible models within the active provider come first after a model-specific failure. Set `autoModelSwitch` or `autoProviderSwitch` to false to restrict fallback. The default attempt limit is four per decision. Increase `maxAttempts` if your intended chain is longer (maximum ten). Provider statistics and cooldowns are process-local. Task history and daily spending estimates persist in SQLite. Missing quota data is shown as unknown.
+- `ollama-cloud` uses [Ollama’s hosted API](https://docs.ollama.com/api/openai-compatibility) with `OLLAMA_API_KEY`, the provider allowlist, an exact authorized workspace and `unbilled: true`. Use a hosted tag such as `gemma4:31b` and a tool-capable model for edits. KYRO requests plan JSON and validates it locally. [VS Code setup](vscode/README.md#use-ollama-cloud-with-an-api-key) uses the extension’s secret storage.
+- Provider priority defaults to OpenRouter, Gemini, Groq, local Ollama, then Ollama Cloud. Compatible models within the active provider come first after a model-specific failure. Set `autoModelSwitch` or `autoProviderSwitch` to false to restrict fallback. The default attempt limit is four per decision. Increase `maxAttempts` if your intended chain is longer (maximum ten). Provider statistics and cooldowns are process-local. Task history and daily spending estimates persist in SQLite. Missing quota data is shown as unknown.
 
 ### Route a single task
 

@@ -8,11 +8,38 @@ export class ModelFailure extends Error {
   }
 }
 
+// Only these fixed labels can reach the task journal. Provider messages may
+// include prompts, credentials or source code, even for a rejected request.
+export const requestIssues = ["invalid-model","invalid-parameter","upstream-rejection","schema-rejected","generation-failed",
+  "connection-refused","dns-failure","connection-reset","certificate-error"] as const;
+export type RequestIssue = typeof requestIssues[number];
+export class RequestFailure extends ModelFailure {
+  constructor(reason: "configuration" | "network", readonly issue: RequestIssue) { super(reason); }
+}
+
+// Only explicit schema incompatibility can trigger a locally validated plan retry.
+export class SchemaUnavailable extends ModelFailure {
+  constructor(retryMs=0){super("unsupported",retryMs);}
+}
+
 // Persist only a fixed diagnostic, never the rejected response or tool arguments.
-export const outputIssues=["missing-tool","invalid-tool","incomplete","response-format","repeated-tool","tool-history","blocked"] as const;
+export const outputIssues=["missing-tool","invalid-tool","incomplete","response-format","invalid-json","schema-mismatch","plan-constraints","repeated-tool","tool-history","blocked"] as const;
 export type OutputIssue=typeof outputIssues[number];
+// These local explanations are safe for the sidebar, journal and correction prompt.
+export const planProblems={
+  ids:"The plan repeats a task or requirement ID. Give each one a distinct ID",
+  dependencies:"A dependency is missing or circular. Use existing task IDs without cycles",
+  references:"A task repeats a requirement or dependency ID. List each ID once",
+  unknown:"A task references an unknown requirement. Use only declared requirement IDs",
+  coverage:"A requirement has no implementation task. Map each requirement to a task",
+  reserved:"The plan uses a reserved path. Choose a project source or test path",
+  duplicate:"Multiple tasks edit the same file. Combine those changes into one task",
+  testFile:"The plan lists the acceptance test as an implementation target. Keep testFile separate",
+  tests:"The plan includes a test-only task. KYRO adds tests separately",
+} as const;
+export type PlanProblem=typeof planProblems[keyof typeof planProblems];
 export class InvalidOutput extends ModelFailure {
-  constructor(readonly issue:OutputIssue){super("invalid-output");}
+  constructor(readonly issue:OutputIssue, readonly planIssue?:PlanProblem){super("invalid-output");}
 }
 
 export class RoutingPaused extends Error {
@@ -36,12 +63,22 @@ function delay(headers: Record<string, unknown>, now: number) {
   return Number.isFinite(ms) && ms > 0 && ms + now < 8.64e15 ? Math.ceil(ms) : 0;
 }
 
+// The OpenRouter SDK reports an error inside an HTTP 200 response as
+// AI_APICallError, with the provider's numeric code in data.code.
+export function embeddedProviderCode(error: unknown, provider?: string) {
+  const e = record(error);
+  if (provider !== "openrouter" || e.name !== "AI_APICallError" || e.statusCode !== 200) return;
+  const code = Number(record(e.data).code);
+  return Number.isInteger(code) && code >= 400 && code <= 599 ? code : undefined;
+}
+
 // Classify third-party errors locally. Never forward response bodies to logs or clients.
 export function classify(error: unknown, now: number, provider?: string): ModelFailure {
   if (error instanceof ModelFailure) return error;
   const e = record(error);
-  const data = record(record(e.data).error);
-  const status = Number(e.statusCode ?? e.status ?? data.code);
+  const embedded = embeddedProviderCode(error, provider);
+  const data = record(embedded ? e.data : record(e.data).error);
+  const status = embedded ?? Number(e.statusCode ?? e.status ?? data.code);
   const headers = e.responseHeaders ?? e.headers;
   const wait = delay(headers instanceof Headers ? Object.fromEntries(headers.entries()) : record(headers), now);
   const message = [e.message, e.code, record(e.cause).code, data.message, e.responseBody,
@@ -52,7 +89,11 @@ export function classify(error: unknown, now: number, provider?: string): ModelF
   if(status===400 && provider==="gemini" && /thought[_ ]?signature/.test(message))return new InvalidOutput("tool-history");
   if (status === 401) return new ModelFailure("authentication");
   if (status === 403) return new ModelFailure("denied");
-  if (status === 402) return new ModelFailure("budget");
+  if (status === 402) {
+    // An explicit shared billing limit applies even to different saved keys.
+    const shared = /account|organization|project.wide|provider.wide|shared|balance|depleted|out of credits|insufficient credits|payment failed/.test(message);
+    return new ModelFailure("budget",0,shared ? "shared" : undefined);
+  }
   if (status === 429) {
     if (/model.specific|scope\W+model\b/.test(message) && !/shared|account.wide|project.wide|organization.wide/.test(message)) {
       return new ModelFailure("rate-limit", wait, "model");
@@ -73,13 +114,44 @@ export function classify(error: unknown, now: number, provider?: string): ModelF
   if ([500,502,503].includes(status)) return new ModelFailure(
     /provider.wide|service outage/.test(message) ? "provider-down" : "overload", wait);
   if (/context.length|context.window|maximum context|too many tokens/.test(message)) return new ModelFailure("context");
+  if([400,404,422].includes(status)){
+    if(/data policy|privacy settings|guardrail|permission denied|access denied|no allowed providers/.test(message))
+      return new ModelFailure("denied");
+    if(provider==="groq" && status===400 && data.code==="tool_use_failed")return new InvalidOutput("invalid-tool");
+    if(/response[_ -]?format|json[_ -]?schema|structured[_ -]?outputs?/.test(message) &&
+      /unsupported|not supported|does not support|doesn't support|no endpoints|invalid schema|invalid json[_ -]?schema|not available|not permitted in schema/.test(message))
+      return provider==="openrouter"?new SchemaUnavailable(wait):new RequestFailure("configuration","schema-rejected");
+  }
   if (/tools?.*(unsupported|not supported)|does not support.*tool|no endpoints.*tool/.test(message))
     return new ModelFailure("unsupported");
   if (status === 404 && /model|no endpoints/.test(message)) return new ModelFailure("unavailable");
-  if (/econnreset|enotfound|eai_again|fetch failed|network error|econnrefused|socket hang up/.test(message))
+  if ([400,404,422].includes(status)) {
+    if (data.code==="json_validate_failed" || /failed to generate (?:valid )?json/.test(message))
+      return new RequestFailure("configuration","generation-failed");
+    if (/invalid (?:json[_ -]?)?schema|response[_ -]format.*(?:not supported|invalid)|unsupported.*json[_ -]?schema/.test(message))
+      return new RequestFailure("configuration","schema-rejected");
+    if (/invalid model|model.{0,100}(?:not a valid|does not exist|not found)|not a valid model/.test(message))
+      return new RequestFailure("configuration","invalid-model");
+    if (/invalid (?:request )?parameter|unsupported parameter|unknown parameter|unrecognized request argument/.test(message))
+      return new RequestFailure("configuration","invalid-parameter");
+    if (/provider returned error|upstream error/.test(message))
+      return new RequestFailure("configuration","upstream-rejection");
+  }
+  if (/econnrefused/.test(message)) return new RequestFailure("network","connection-refused");
+  if (/enotfound|eai_again/.test(message)) return new RequestFailure("network","dns-failure");
+  if (/econnreset|socket hang up/.test(message)) return new RequestFailure("network","connection-reset");
+  if (/cert_has_expired|unable_to_verify_leaf_signature|self_signed_cert|err_tls_cert/.test(message))
+    return new RequestFailure("network","certificate-error");
+  if (/fetch failed|network error/.test(message))
     return new ModelFailure("network");
   if (["AI_InvalidToolInputError","AI_NoSuchToolError"].includes(String(e.name))) return new InvalidOutput("invalid-tool");
-  if (["AI_NoObjectGeneratedError","AI_JSONParseError","AI_InvalidResponseDataError","AI_NoOutputGeneratedError",
+  if (e.name==="AI_NoObjectGeneratedError") {
+    if (e.finishReason==="length") return new InvalidOutput("incomplete");
+    if (e.finishReason==="content-filter") return new InvalidOutput("blocked");
+    if (record(e.cause).name==="AI_JSONParseError") return new InvalidOutput("invalid-json");
+    if (record(e.cause).name==="AI_TypeValidationError") return new InvalidOutput("schema-mismatch");
+  }
+  if (["AI_NoContentGeneratedError","AI_NoObjectGeneratedError","AI_JSONParseError","AI_InvalidResponseDataError","AI_NoOutputGeneratedError",
       "AI_TypeValidationError","ZodError"].includes(String(e.name))) return new InvalidOutput("response-format");
   return new ModelFailure("configuration");
 }

@@ -14,8 +14,17 @@ export const registry = new Map<string, Provider>([
   ["openrouter", {name:"OpenRouter", endpoint:"https://openrouter.ai/api/v1", key:"OPENROUTER_API_KEY", priority:1}],
   ["gemini", {name:"Google Gemini", endpoint:"https://generativelanguage.googleapis.com/v1beta/openai", key:"GEMINI_API_KEY", priority:2}],
   ["groq", {name:"Groq", endpoint:"https://api.groq.com/openai/v1", key:"GROQ_API_KEY", priority:3}],
-  ["ollama", {name:"Ollama", endpoint:"http://127.0.0.1:11434/v1", local:true, priority:4}],
+  ["ollama", {name:"Ollama (local)", endpoint:"http://127.0.0.1:11434/v1", local:true, priority:4}],
+  ["ollama-cloud", {name:"Ollama Cloud", endpoint:"https://ollama.com/v1", key:"OLLAMA_API_KEY", priority:5}],
+  ["openai", {name:"OpenAI (GPT)", endpoint:"https://api.openai.com/v1", key:"OPENAI_API_KEY", priority:6}],
+  ["xai", {name:"xAI (Grok)", endpoint:"https://api.grok.com/v1", key:"XAI_API_KEY", priority:7}],
 ]);
+
+// The saved route is distinct from an installed model with the same tag.
+// The hosted API takes the bare ID, without the local CLI's cloud suffix.
+export function ollamaCloudId(id:string) {
+  return id.replace(/^ollama-cloud\//i,"").replace(/[:-]cloud$/i,"");
+}
 
 // Resolve existing ancestors too, since a proposed workspace may not exist yet.
 export function workspaceIdentity(workspace: string): string {
@@ -71,6 +80,17 @@ export function modelKeyOrder(model:Readonly<Model>,preferred?:number) {
   return [...slots.values()];
 }
 
+// Compare credentials only here. The router receives slot numbers, never key material.
+export function matchingKeySlots(source: Readonly<Model>, slot: number | undefined, other: Readonly<Model>) {
+  if (source.provider !== other.provider) return [];
+  const provider = registry.get(source.provider);
+  if (!provider) return [];
+  const rejected = credential(provider, source, slot);
+  if (!rejected) return [];
+  const keys = modelKeys.get(other)?.keys ?? [credential(provider, other)];
+  return keys.flatMap((key, index) => key === rejected ? [index] : []);
+}
+
 export function credential(provider: Provider,model?:Readonly<Model>,keyIndex?:number) {
   const binding=model && modelKeys.get(model);
   if (binding) return binding.keys[keyIndex ?? binding.selected];
@@ -83,7 +103,7 @@ export function redact(text: string): string {
     if (key && key.length >= 4) text = text.replaceAll(key, "[REDACTED]");
   }
   return text
-    .replace(/\b(?:sk-[\w-]{16,}|gsk_[\w-]{16,}|AIza[\w-]{24,})/g, "[REDACTED]")
+    .replace(/\b(?:(?:sk|xai)-[\w-]{16,}|gsk_[\w-]{16,}|AIza[\w-]{24,})/g, "[REDACTED]")
     .replace(/((?:api[_-]?key|password|secret|access[_-]?token|authorization)["']?\s*[:=]\s*["']?(?:bearer\s+)?)[^\s"',}]+/gi, "$1[REDACTED]");
 }
 

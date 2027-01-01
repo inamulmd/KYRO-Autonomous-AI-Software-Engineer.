@@ -7,7 +7,8 @@ import fs from "node:fs";
 import path from "node:path";
 import {tmpdir} from "node:os";
 import {ModelGateway, RoutingSession, type Request} from "./model-gateway.js";
-import {RoutingPaused, ModelFailure} from "./model-errors.js";
+import {generateSpecification} from "../modes/spec/generate.js";
+import {RoutingPaused, ModelFailure, classify, RequestFailure} from "./model-errors.js";
 import {Planner} from "../modes/planner/planner.js";
 import {registry} from "./providers.js";
 import type {PoolInput} from "./model-pool.js";
@@ -36,13 +37,58 @@ function setup(t:TestContext, options:Partial<PoolInput> = {}) {
   let now=1000;
   const gateway=new ModelGateway({
     allowedProviders:["openrouter","gemini","groq","ollama"],
-    providerOptions:{gemini:cloud,groq:cloud},
+    providerOptions:{gemini:cloud,groq:cloud,openai:cloud,xai:cloud},
     models:[primary,secondary,gemini,groq,local],...options,
   },{now:()=>now,random:()=>0});
   const session=new RoutingSession(gateway);
   session.bindWorkspace(root);
   return {root,gateway,session,advance:(ms:number)=>{now+=ms;}};
 }
+
+test("plans send a compact schema and still reject malformed, unsafe or inconsistent proposals",async t=>{
+  const spec={product:"Sum",design:"Export a function",
+    requirements:[{id:"R1",description:"Add",acceptance:"2+2=4"}],
+    tasks:[{id:"T1",description:"Add",requirements:["R1"],dependencies:[],files:["sum.js"]}],testFile:"sum.test.js"};
+  let content="",count=0;
+  t.mock.method(globalThis,"fetch",async (_url:string,init:RequestInit)=>{
+    count++;
+    const body=JSON.parse(String(init.body));
+    const schema=body.response_format.json_schema.schema;
+    assert.equal(schema.additionalProperties,false);
+    assert.equal(schema.properties.tasks.items.additionalProperties,false);
+    assert.deepEqual(schema.required,["product","design","requirements","tasks","testFile"]);
+    assert.doesNotMatch(JSON.stringify(schema),/"(?:pattern|allOf|minLength|maxLength|maxItems|minItems|\$schema)":/);
+    return Response.json({id:"fixture",model:body.model,created:1,object:"chat.completion",
+      choices:[{index:0,message:{role:"assistant",content},finish_reason:"stop"}]});
+  });
+  for(const route of [gemini,groq]){
+    const {session}=setup(t,{models:[route]});
+    content=JSON.stringify(spec);
+    assert.equal((await generateSpecification("Implement sum",session,"")).testFile,"sum.test.js");
+  }
+  for(const [text,issue] of [
+    ["{bad json","invalid-json"],
+    [JSON.stringify({...spec,testFile:"../outside.test.js"}),"schema-mismatch"],
+    [JSON.stringify({...spec,tasks:[{...spec.tasks[0],requirements:["R2"]}]}),"plan-constraints"],
+  ] as const){
+    const {session}=setup(t,{models:[gemini]});
+    content=text;
+    await assert.rejects(generateSpecification("Implement sum",session,""),/invalid-output/);
+    assert.equal(session.history.find(event=>event.event==="failure")?.outputIssue,issue);
+    assert.ok(!JSON.stringify(session.history).includes(text));
+  }
+  assert.equal(count,5);
+});
+
+test("HTTP 400 diagnostics distinguish provider JSON failures without guessing or logging private details",()=>{
+  for(const [message,issue] of [["Failed to generate JSON","generation-failed"],["Invalid schema for response_format","schema-rejected"]]){
+    const failure=classify({statusCode:400,message:message+" private details"},0,"groq");
+    assert.ok(failure instanceof RequestFailure);
+    assert.equal(failure.issue,issue);
+    assert.doesNotMatch(JSON.stringify(failure),/private details/);
+  }
+  assert.equal(classify({statusCode:400},0,"groq").reason,"configuration");
+});
 
 function geminiReply(calls:object[]=[]){
   const message=calls.length?{role:"assistant",content:null,tool_calls:calls}:{role:"assistant",content:"Verified."};
@@ -206,6 +252,50 @@ test("21,23,24 cancellation, invalid credentials and global budget stop cross-co
   assert.equal(limited.session.requests,1);
 });
 
+test("Auto skips a misconfigured provider once, within the workspace grants and attempt cap",async t=>{
+  for(const status of [400,undefined]){
+    const {session}=setup(t,{models:[primary,secondary,gemini,groq]});
+    session.hooks.fallbackOnConfiguration=true;
+    session.permittedProviders=["openrouter","groq"];
+    const calls:string[]=[];
+    const result=await session.request(request,async attempt=>{
+      calls.push(attempt.model.id);
+      if(attempt.model.provider==="openrouter"){
+        if(status)attempt.headers(new Headers(),status);
+        throw {status,message:"private contents"};
+      }
+      return attempt.model.id;
+    });
+    assert.equal(result,groq.id);
+    assert.deepEqual(calls,[primary.id,groq.id]);
+    assert.deepEqual(session.history.map(e=>e.event),["selected","failure","switch"]);
+    assert.equal(session.history[1]?.httpStatus,status);
+    assert.equal(session.history[2]?.reason,"configuration");
+    assert.doesNotMatch(JSON.stringify(session.history),/private contents/);
+  }
+  for(const options of [{autoProviderSwitch:false},{maxAttempts:1},{}]){
+    const {session}=setup(t,options);
+    session.hooks.fallbackOnConfiguration=true;
+    if(!Object.keys(options).length)session.permittedModels=[primary];
+    await assert.rejects(session.request(request,async()=>{throw {status:400};}),/configuration/);
+    assert.equal(session.requests,1);
+  }
+});
+
+test("Auto honors authentication, billing and policy stops even on embedded provider errors",async t=>{
+  for(const [code,reason] of [[401,"authentication"],[402,"budget"],[403,"denied"]] as const){
+    const {session}=setup(t);
+    session.hooks.fallbackOnConfiguration=true;
+    await assert.rejects(session.request(request,async attempt=>{
+      attempt.headers(new Headers(),200);
+      throw {name:"AI_APICallError",statusCode:200,data:{code,message:"private"}};
+    }),new RegExp(reason));
+    assert.equal(session.requests,1);
+    assert.equal(session.history[1]?.httpStatus,200);
+    assert.equal(session.history[1]?.providerCode,code);
+  }
+});
+
 test("25 incomplete streamed tools are discarded before switching providers",async t=>{
   const {session,root}=setup(t,{models:[primary,gemini]});
   const {planner,plan}=fixture();
@@ -276,7 +366,8 @@ test("direct Gemini to Groq handoff redacts credentials from actual HTTP payload
   assert.equal(session.active,groq.id);
   assert.equal(payloads.length,3);
   assert.match(payloads[1]!,/opaque-gemini-only/);
-  assert.doesNotMatch(payloads[2]!,/opaque-gemini-only|thought_signature/);
+  assert.doesNotMatch(payloads[2]!,/opaque-gemini-only|thought_signature|tool_call_id|tool_calls/);
+  assert.match(payloads[2]!,/Prior tool observation.*notes.txt/s);
   assert.match(payloads[2]!,/REDACTED/);
   assert.doesNotMatch(JSON.stringify(result),/dummy-/);
   assert.doesNotMatch(payloads.join(""),/dummy-/);
@@ -582,4 +673,453 @@ test("a backup Gemini key receives the observation without the other key's signa
   assert.doesNotMatch(payloads[2]!,/private-to-slot-one|tool_call_id|thought_signature/);
   assert.match(payloads[2]!,/observation-31/);
   assert.equal(result.actions?.length,1);
+});
+
+test("numbered Auto keeps a successful fallback through approval and proceeds in order on failure",async t=>{
+  const {gateway,session,advance,root}=setup(t,{models:[primary,gemini,groq]});
+  session.hooks.numberedModels=true;
+  const sent:string[]=[];
+  let fail=primary.id;
+  const send=async ({model}:{model:{id:string}})=>{
+    sent.push(model.id);
+    if(model.id===fail)throw {status:503};
+    return model.id;
+  };
+  assert.equal(await session.request({...request,purpose:"plan"},send),gemini.id);
+  assert.deepEqual(sent,[primary.id,gemini.id]);
+  advance(60000); // review outlasts #1's cooldown
+  assert.equal(await session.request(request,send),gemini.id);
+  assert.deepEqual(sent,[primary.id,gemini.id,gemini.id]);
+  fail=gemini.id;
+  assert.equal(await session.request(request,send),groq.id);
+  assert.deepEqual(sent.slice(3),[gemini.id,groq.id]);
+  const fresh=new RoutingSession(gateway,{numberedModels:true});
+  fresh.bindWorkspace(root);
+  assert.equal(await fresh.request(request,send),primary.id);
+  assert.equal(fresh.requests,1);
+});
+
+test("Auto contacts only the first working model and never overlaps provider requests",async t=>{
+  const {session}=setup(t,{models:[primary,gemini,groq]});
+  session.hooks.numberedModels=true;
+  let finish!:()=>void;
+  const gate=new Promise<void>(resolve=>{finish=resolve;});
+  const calls:string[]=[];
+  const pending=session.request(request,async({model})=>{
+    calls.push(model.id);
+    await gate;
+    return "ready";
+  });
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(calls,[primary.id]);
+  finish();
+  assert.equal(await pending,"ready");
+  assert.deepEqual(calls,[primary.id]);
+});
+
+test("Auto skips same-model repair when the next model is ready",async t=>{
+  const {session}=setup(t,{models:[primary,gemini]});
+  session.hooks.numberedModels=true;
+  const calls:string[]=[];
+  const result=await session.request({...request,retryToolCall:true},async({model})=>{
+    calls.push(model.id);
+    if(model.id===primary.id)throw {name:"AI_InvalidToolInputError"};
+    return "usable";
+  });
+  assert.equal(result,"usable");
+  assert.deepEqual(calls,[primary.id,gemini.id]);
+});
+
+test("GPT to Grok preserves approved observations without leaking native call IDs or replaying a shell command",async t=>{
+  const gpt=model("openai","gpt-fixture"),grok=model("xai","grok-fixture");
+  const {root,session,gateway}=setup(t,{models:[gpt,grok],allowedProviders:["openai","xai"]});
+  const {bindModelKeys}=await import("./providers.js");
+  for(const route of gateway.config.models){
+    t.after(bindModelKeys(route,["offline-"+route.provider+"-key"],0));
+  }
+  session.hooks.numberedModels=true;
+  const {planner,plan}=fixture();
+  const sent:string[]=[];
+  t.mock.method(globalThis,"fetch",async(url:string,init:RequestInit)=>{
+    const body=JSON.parse(String(init.body));
+    sent.push(String(init.body));
+    const provider=sent.length<=2?"openai":"xai";
+    assert.equal(url,registry.get(provider)!.endpoint+"/chat/completions");
+    assert.equal(new Headers(init.headers).get("authorization"),"Bearer offline-"+provider+"-key");
+    assert.ok(body.max_completion_tokens>0 && !body.stream);
+    if(sent.length===2)return failure(503,"service outage");
+    const calls=[
+      {id:"private-write",function:{name:"create_file",arguments:{path:"done.txt",content:"KYRO"}}},
+      {id:"private-shell",function:{name:"execute_shell",arguments:{command:"echo once >> count.txt"}}},
+    ];
+    const message=sent.length===1?{content:null,tool_calls:calls}:
+      {content:[{type:"text",text:"Verified "},{type:"output_text",text:"the results."}]};
+    return Response.json({id:"test",object:"chat.completion",model:body.model,created:1,
+      choices:[{index:0,message:{role:"assistant",...message},finish_reason:sent.length===1?"tool_calls":"stop"}]});
+  });
+  let approvals=0;
+  const result=await planner.runPlan(plan.id,async()=>{approvals++;return true;},root,{routing:session});
+  assert.equal(result.status,"completed",JSON.stringify([result.steps,session.history]));
+  assert.equal(sent.length,3);
+  assert.match(sent[1]!,/private-shell/);
+  assert.doesNotMatch(sent[2]!,/private-shell|private-write|tool_call_id|tool_calls|offline-openai-key/);
+  assert.equal(sent[2]!.match(/Prior tool observation/g)?.length,2);
+  assert.match(sent[2]!,/Verified 4 bytes/);
+  assert.match(sent[2]!,/Exit code 0/);
+  assert.equal(approvals,1);
+  assert.equal(fs.readFileSync(path.join(root,"count.txt"),"utf8").trim(),"once");
+});
+
+test("a JSON-only endpoint can answer a streamed calculator request using legacy function fields",async t=>{
+  const {session}=setup(t,{models:[groq]});
+  const {askAI}=await import("./chat.js");
+  const sent:string[]=[];
+  t.mock.method(globalThis,"fetch",async(_url:string,init:RequestInit)=>{
+    sent.push(String(init.body));
+    const message=sent.length===1?{content:null,function_call:{name:"calculator",arguments:{expression:"300+42"}}}:
+      {content:[{type:"text",text:"Answer "},{type:"text",text:"342"}]};
+    return Response.json({id:"response",object:"chat.completion",model:groq.id,created:1,
+      choices:[{index:0,message:{role:"assistant",...message},finish_reason:sent.length===1?"function_call":"stop"}]});
+  });
+  assert.equal(await askAI([{role:"user",content:"Add 300 and 42"}],session),"Answer 342");
+  assert.equal(sent.length,2);
+  assert.match(sent[1]!,/342/);
+});
+
+test("structured object plans pass local validation and ambiguous or blocked replies never become actions",async t=>{
+  const {session}=setup(t,{models:[gemini]});
+  const parsed={product:"Sum",design:"Add values",
+    requirements:[{id:"R1",description:"Add",acceptance:"1 + 1 = 2"}],
+    tasks:[{id:"T1",description:"Add",requirements:["R1"],dependencies:[],files:["sum.js"]}],testFile:"sum.test.js"};
+  t.mock.method(globalThis,"fetch",async()=>Response.json({id:"test",model:gemini.id,created:1,object:"chat.completion",
+    choices:[{index:0,message:{role:"assistant",parsed,content:null},finish_reason:"stop"}]}));
+  assert.equal((await generateSpecification("Implement sum",session,"")).testFile,"sum.test.js");
+  const {decodeResponse}=await import("./compatibility.js");
+  const call={type:"function",id:"dup",function:{name:"execute_shell",arguments:{command:"example"}}};
+  const decode=(message:object,finish_reason="stop")=>decodeResponse(Response.json({
+    choices:[{message:{role:"assistant",...message},finish_reason}]}),{stream:false,structured:false});
+  await assert.rejects(decode({tool_calls:[call,call]}),/invalid-output/);
+  await assert.rejects(decode({tool_calls:[call]},"length"),/invalid-output/);
+  await assert.rejects(decode({tool_calls:[call],refusal:"blocked"}),/invalid-output/);
+  const example=JSON.stringify({tool_calls:[call]});
+  const safe=await (await decode({content:example})).json();
+  assert.equal(safe.choices[0].message.content,example);
+  assert.equal(safe.choices[0].message.tool_calls,undefined);
+});
+
+
+const matrixPlan={
+  product:"Add two numbers",design:"Export a CommonJS sum function",
+  requirements:[{id:"R1",description:"Add numbers",acceptance:"Two plus three equals five"}],
+  tasks:[{id:"T1",description:"Implement sum",dependencies:[],files:["sum.cjs"],requirements:["R1"]}],
+  testFile:"sum.test.cjs",
+};
+const matrixRoutes=[
+  primary,gemini,model("groq","openai/gpt-oss-20b"),local,model("ollama-cloud","ollama-cloud/remote:8b"),
+  model("openai","gpt-5"),model("xai","grok-fixture"),
+];
+
+function events(parts:unknown[],done=true){
+  const data=": keep-alive\r\n\r\n"+parts.map(part=>"data: "+JSON.stringify(part)+"\r\n\r\n").join("")+
+    (done?"data: [DONE]\n\n":"");
+  const bytes=new TextEncoder().encode(data);
+  return new Response(new ReadableStream({start(controller){
+    for(let i=0;i<bytes.length;i+=11)controller.enqueue(bytes.slice(i,i+11));
+    controller.close();
+  }}),{headers:{"content-type":"text/event-stream"}});
+}
+
+for(const route of matrixRoutes)test("wire compatibility through Ask, Plan, tool edits and real Node repair on "+route.provider,async t=>{
+  const {answerQuestion}=await import("../desktop/questions.js");
+  const {bindModelKeys}=await import("./providers.js");
+  const {provider}=route;
+  const {session,root,gateway}=setup(t,{models:[{...route,tasks:[...route.tasks,"inspect","debug"]}],allowedProviders:[provider]});
+  gateway.config.providerOptions[provider]={workspaces:[session.workspace],unbilled:true,enabled:true,concurrency:1};
+  const key="fixture-"+provider+"-private";
+  if(provider!=="ollama")t.after(bindModelKeys(gateway.config.models[0]!,[key],0));
+  session.hooks.numberedModels=true;
+  session.hooks.retryToolCall=true;
+  const tests='const test=require("node:test"),assert=require("node:assert/strict");test("R1 sum",()=>assert.equal(require("./sum.cjs")(2,3),5));';
+  let turn=0;
+  t.mock.method(globalThis,"fetch",async(url:string,init:RequestInit)=>{
+    if(url.endsWith("/api/show")){
+      assert.equal(provider,"ollama");
+      assert.deepEqual(JSON.parse(String(init.body)),{model:route.id});
+      return Response.json({capabilities:["completion","tools"]});
+    }
+    assert.equal(url,registry.get(provider)!.endpoint+"/chat/completions");
+    assert.equal(new Headers(init.headers).get("authorization"),"Bearer "+(provider==="ollama"?"ollama":key));
+    assert.ok(!String(init.body).includes(key));
+    const body=JSON.parse(String(init.body));
+    assert.equal(body.model,provider==="ollama-cloud"?"remote:8b":route.id);
+    if(["groq","openai","xai"].includes(provider)){
+      assert.ok(body.max_completion_tokens>0);
+      assert.equal(body.max_tokens,undefined);
+    }
+    if(provider!=="openai")assert.equal(body.messages[0].role,"system");
+    const meta={id:"matrix",model:body.model,created:1};
+    const reply=(message:object,finish_reason="stop")=>Response.json({...meta,object:"chat.completion",
+      choices:[{index:0,message:{role:"assistant",...message},finish_reason}],usage:{prompt_tokens:1,completion_tokens:2,total_tokens:3}});
+    turn++;
+    if(turn===1){
+      assert.ok(!body.tools && !body.response_format);
+      return reply({content:[{type:"reasoning",text:"not the answer"},{type:"text",text:"Project "},{type:"output_text",text:"ready"}]});
+    }
+    if(turn===2){
+      if(provider==="ollama-cloud"){
+        assert.equal(body.response_format,undefined);
+        assert.match(body.messages[0].content,/JSON object matching this schema/);
+      }else assert.equal(body.response_format.type,"json_schema");
+      if(provider==="openai")return reply({parsed:matrixPlan,content:null});
+      if(provider==="gemini")return reply({content:matrixPlan});
+      return reply({content:JSON.stringify(matrixPlan)});
+    }
+    const name=turn===5?"modify_file":"create_file";
+    const args=turn===4?{path:"sum.test.cjs",content:tests}:
+      {path:"sum.cjs",content:turn===3?"module.exports=(a,b)=>a-b;":"module.exports=(a,b)=>a+b;"};
+    assert.ok(body.tools.some((tool:any)=>tool.function.name===name));
+    if(provider!=="openai")assert.doesNotMatch(JSON.stringify(body.tools),/"\$schema"|"default":/);
+    if(turn===5)assert.match(String(init.body),/Expected 5, received -1/);
+    // Some endpoints restart their IDs at call_0 on every fresh conversation.
+    const fn={name,arguments:args};
+    if(provider==="groq" || provider==="openrouter"){
+      const json=JSON.stringify(args);
+      const chunk=(delta:object,finish_reason:string|null=null)=>({...meta,object:"chat.completion.chunk",choices:[{index:0,delta,finish_reason}]});
+      return events([chunk({role:"assistant",tool_calls:[{id:"call_0",type:"function",function:{name,arguments:json.slice(0,6)}}]}),
+        chunk({tool_calls:[{function:{arguments:json.slice(6)}}]}),chunk({},"tool_calls"),
+        {...meta,choices:[],usage:{prompt_tokens:1,completion_tokens:2,total_tokens:3}}]);
+    }
+    if(provider==="ollama")return reply({content:null,tool_calls:[{function:fn}]},"tool_calls");
+    if(provider==="ollama-cloud")return reply({content:null,function_call:fn},"function_call");
+    return reply({content:null,tool_calls:[{id:"call_0",type:"function",function:fn,
+      ...(provider==="gemini" && {extra_content:{google:{thought_signature:"private-matrix-signature"}}})}]},"tool_calls");
+  });
+  const text=await answerQuestion("What does the project do?",{summary:"fixture",excerpts:[]},session,AbortSignal.timeout(15000));
+  assert.equal(text,"Project ready");
+  const planner=new Planner();
+  const plan=await planner.createSpecification("Add two numbers",session);
+  const approvals:string[]=[];
+  const result=await planner.runPlan(plan.id,async actions=>{
+    approvals.push(...actions.map(a=>a.stepId!));
+    return true;
+  },root,{routing:session,repairAcceptance:true});
+  assert.equal(result.status,"completed",JSON.stringify([session.history,result.steps]));
+  assert.deepEqual(approvals,["T1","TESTS","CHECK","REPAIR","CHECK"]);
+  assert.equal(turn,5);
+  assert.equal(fs.readFileSync(path.join(root,"sum.test.cjs"),"utf8"),tests);
+  assert.match(result.steps.at(-1)!.result!,/Passed after one repair/);
+  assert.doesNotMatch(JSON.stringify(result),/private-matrix-signature|fixture-[a-z-]+-private/);
+});
+
+
+test("stream assembly handles interleaved indices and never accepts incomplete or ambiguous proposals",async()=>{
+  const {decodeResponse}=await import("./compatibility.js");
+  const chunk=(delta:object,finish_reason:string|null=null)=>({choices:[{index:0,delta,finish_reason}]});
+  const read=(...parts:unknown[])=>decodeResponse(events(parts),{stream:false,structured:false});
+  const start=chunk({tool_calls:[
+    {index:1,id:"second",function:{name:"read_file",arguments:'{"path":"'}},
+    {index:0,id:"first",function:{name:"list_files",arguments:{path:"."}}},
+  ]});
+  const end=chunk({tool_calls:[{index:1,function:{arguments:'caf\u00e9.js"}'}}]},"tool_calls");
+  const raw=await (await read(start,end,{choices:[],x_groq:{usage:{total_tokens:50}}})).json();
+  const calls=raw.choices[0].message.tool_calls;
+  assert.equal(raw.usage.total_tokens,50);
+  assert.deepEqual(calls.map((c:{id:string})=>c.id),["first","second"]);
+  assert.deepEqual(JSON.parse(calls[1].function.arguments),{path:"caf\u00e9.js"});
+  await assert.rejects(read(start),/invalid-output/);
+  await assert.rejects(read(start,chunk({tool_calls:[{function:{arguments:'x"}'}}]},"tool_calls")),/invalid-output/);
+  await assert.rejects(read(start,chunk({refusal:"no"},"stop")),/invalid-output/);
+  await assert.rejects(read(start,end,chunk({content:"extra"},"stop")),/invalid-output/);
+  await assert.rejects(read(start,chunk({},"length")),/invalid-output/);
+  await assert.rejects(read({choices:[{delta:{},finish_reason:"stop"},{delta:{}}]}),/invalid-output/);
+  await assert.rejects(read(start,{error:{code:503,message:"provider down"}}),
+    error=>classify(error,0,"openrouter").reason==="overload");
+  const text=JSON.stringify({tool_calls:calls});
+  const reply=await (await read(chunk({content:text},"stop"))).json();
+  assert.equal(reply.choices[0].message.content,text);
+  assert.equal(reply.choices[0].message.tool_calls,undefined);
+});
+
+test("a schema retry belongs to one route and leaves room for untried alternatives",async t=>{
+  const {session}=setup(t,{models:[groq,gemini],maxAttempts:4});
+  session.hooks.numberedModels=true;
+  const sent:string[]=[];
+  t.mock.method(globalThis,"fetch",async(_url:string,init:RequestInit)=>{
+    const body=JSON.parse(String(init.body));
+    sent.push(body.model+(body.response_format?" schema":" prompt"));
+    if(body.response_format){
+      if(body.model===groq.id)assert.equal(body.response_format.json_schema.strict,false);
+      return Response.json({error:{message:"JSON schema is not supported"}},{status:400});
+    }
+    assert.match(body.messages[0].content,/JSON object matching this schema/);
+    const content=body.model===groq.id?"invalid":JSON.stringify(matrixPlan);
+    return Response.json({id:"retry",created:1,object:"chat.completion",model:body.model,
+      choices:[{index:0,message:{role:"assistant",content},finish_reason:"stop"}]});
+  });
+  assert.equal((await generateSpecification("Implement sum",session,"")).testFile,"sum.test.cjs");
+  assert.deepEqual(sent,[groq.id+" schema",groq.id+" prompt",gemini.id+" schema",gemini.id+" prompt"]);
+  const limited=setup(t,{models:[groq,gemini],maxAttempts:4,maxRequests:2}).session;
+  limited.hooks.numberedModels=true;
+  await assert.rejects(generateSpecification("Implement sum",limited,""));
+  assert.deepEqual(sent.slice(4),[groq.id+" schema",gemini.id+" schema"]);
+});
+
+test("Groq tool_use_failed is retryable on a pinned step without replaying rejected data",async t=>{
+  const {session,root}=setup(t,{models:[groq]});
+  const {TaskRun}=await import("../modes/agent/agent.js");
+  session.hooks.retryToolCall=true;
+  session.permittedModels=[{id:groq.id,provider:"groq"}];
+  let count=0,approved=0;
+  t.mock.method(globalThis,"fetch",async(_url:string,init:RequestInit)=>{
+    assert.doesNotMatch(String(init.body),/private-rejected-content/);
+    if(++count===1)return Response.json({error:{code:"tool_use_failed",type:"invalid_request_error",
+      message:"Failed to call a function",failed_generation:"private-rejected-content"}},{status:400});
+    assert.equal(JSON.parse(String(init.body)).tool_choice,"required");
+    return geminiReply([{id:"ok",type:"function",function:{name:"create_file",arguments:{path:"done.js",content:"export const done=true;"}}}]);
+  });
+  const run=new TaskRun("Create done.js",root,async()=>{approved++;return true;},{routing:session});
+  await run.step(run.goal,run.goal,["done.js"]);
+  assert.equal(count,2);
+  assert.equal(approved,1);
+  assert.equal(session.history[1]?.outputIssue,"invalid-tool");
+  assert.doesNotMatch(JSON.stringify(session.history),/private-rejected-content/);
+});
+
+
+test("an approved file step can switch providers mid-turn with colliding call IDs and no signed history leaks",async t=>{
+  const {session,root}=setup(t,{models:[gemini,groq]});
+  session.hooks.numberedModels=true;
+  const {TaskRun}=await import("../modes/agent/agent.js");
+  const task=new TaskRun("Create sum.cjs",root,async()=>true,{routing:session});
+  task.tracker.stepId="T1";
+  fs.writeFileSync(path.join(root,"guide.txt"),"Use CommonJS");
+  const sent:string[]=[];
+  t.mock.method(globalThis,"fetch",async(_url:string,init:RequestInit)=>{
+    sent.push(String(init.body));
+    const call={id:"call_0",type:"function",function:{name:"read_file",arguments:{path:"guide.txt"}}};
+    if(sent.length===1)return geminiReply([{...call,extra_content:{google:{thought_signature:"original-signature"}}}]);
+    if(sent.length===2)return failure(503,"overload");
+    if(sent.length===3)return geminiReply([{...call,function:{name:"list_files",arguments:{path:"."}}}]);
+    return geminiReply([{...call,id:"call_1",function:{name:"create_file",arguments:{path:"sum.cjs",content:"module.exports=(a,b)=>a+b;"}}}]);
+  });
+  assert.match(await task.step(task.goal,task.goal,["sum.cjs"]),/Verified targets/);
+  assert.equal(sent.length,4);
+  assert.match(sent[1]!,/original-signature/);
+  assert.match(sent[1]!,/"tool_call_id":"call_0"/);
+  assert.doesNotMatch(sent[2]!,/original-signature|tool_call_id|call_0/);
+  assert.match(sent[2]!,/Use CommonJS/);
+  assert.match(sent[3]!,/"tool_call_id":"call_0"/);
+  assert.doesNotMatch(sent[3]!,/original-signature/);
+  assert.equal(task.tracker.getActions().filter(a=>a.type==="file_create").length,1);
+});
+
+test("pinned OpenRouter corrects a slow plan on the next key and edits existing files through Node CHECK",async t=>{
+  const {bindModelKeys}=await import("./providers.js");
+  const router=model("openrouter","openrouter/free");
+  const {gateway,session,root,advance}=setup(t,{models:[router,gemini]});
+  t.after(bindModelKeys(gateway.config.models[0]!,["offline-primary-key","offline-backup-key"],0));
+  session.permittedModels=[{id:router.id,provider:router.provider}];
+  session.hooks.numberedModels=true;
+  const old='module.exports = "Existing text.";';
+  const bio='module.exports = "Existing text. Mahatma Gandhi advocated nonviolence.";';
+  const check='const test=require("node:test"),assert=require("node:assert/strict");'+
+    'test("R1 biography",()=>assert.match(require("./bio.js"),/Mahatma Gandhi/));';
+  for(const [file,content] of Object.entries({"bio.js":old,"bio.test.js":"// prior checks",
+    "game.js":"// unrelated source content","token.js":"// never include this"}))fs.writeFileSync(path.join(root,file),content);
+  const goal="add the mahatama gandhi paragrah some feature here";
+  const draft={product:"Expanded biography",design:"Update the text exported by bio.js",
+    requirements:[{id:"R1",description:"Add a paragraph",acceptance:"Text mentions Mahatma Gandhi"}],
+    tasks:[{id:"T1",description:"Update the biography",requirements:["R1"],dependencies:[],files:["bio.js"]}],
+    testFile:"bio.test.js"};
+  const calls:string[]=[],bodies:string[]=[];
+  t.mock.method(globalThis,"fetch",async(_url:string,init:RequestInit)=>{
+    calls.push(new Headers(init.headers).get("authorization")!);
+    bodies.push(String(init.body));
+    const reply=(message:object,finish_reason="stop")=>Response.json({id:"bio",model:router.id,created:1,object:"chat.completion",
+      choices:[{index:0,message:{role:"assistant",...message},finish_reason}]});
+    if(calls.length<=2){
+      if(calls.length===1){
+        advance(34521);
+        return reply({content:JSON.stringify({...draft,design:"private-rejected-text",
+          tasks:[{...draft.tasks[0],requirements:["R2"]}]})});
+      }
+      return reply({content:JSON.stringify(draft)});
+    }
+    const args=calls.length===3?{path:"bio.js",content:bio}:{path:"bio.test.js",content:check};
+    return reply({content:null,tool_calls:[{id:"call_"+calls.length,type:"function",
+      function:{name:"modify_file",arguments:JSON.stringify(args)}}]},"tool_calls");
+  });
+  const planner=new Planner();
+  const plan=await planner.createSpecification(goal,session);
+  for(const raw of bodies){
+    const body=JSON.parse(raw);
+    assert.equal(body.model,router.id);
+    const prompt=JSON.parse(body.messages.at(-1).content);
+    assert.match(prompt.locations,/source bio.js/);
+    assert.match(prompt.locations,/test bio.test.js/);
+    assert.doesNotMatch(raw,/unrelated source content|token\.js|private-rejected-text/);
+  }
+  const correction=JSON.parse(bodies[1]!);
+  assert.equal(correction.response_format,undefined);
+  assert.deepEqual(correction.messages.map((m:{role:string})=>m.role),["system","user"]);
+  assert.match(correction.messages[0].content,/unknown requirement.*JSON object matching this schema/s);
+  assert.equal(fs.readFileSync(path.join(root,"bio.js"),"utf8"),old);
+  assert.match(session.history[1]?.planIssue ?? "",/unknown requirement/);
+  assert.doesNotMatch(JSON.stringify(session.history),/private-rejected-text|offline-.*-key/);
+  const approvals:string[]=[];
+  const result=await planner.runPlan(plan.id,async actions=>{
+    approvals.push(...actions.map(a=>a.stepId!));
+    return true;
+  },root,{routing:session});
+  assert.equal(result.status,"completed",JSON.stringify([session.history,result.steps]));
+  assert.deepEqual(approvals,["T1","TESTS","CHECK"]);
+  assert.deepEqual(calls,["Bearer offline-primary-key",...Array(3).fill("Bearer offline-backup-key")]);
+  assert.equal(fs.readFileSync(path.join(root,"bio.js"),"utf8"),bio);
+  assert.equal(fs.readFileSync(path.join(root,"game.js"),"utf8"),"// unrelated source content");
+});
+
+test("redundant plan references normalize without weakening file or dependency checks",async t=>{
+  const {session}=setup(t,{models:[gemini]});
+  let proposal:object=matrixPlan;
+  t.mock.method(globalThis,"fetch",async()=>Response.json({id:"fixture",model:gemini.id,created:1,object:"chat.completion",
+    choices:[{index:0,message:{role:"assistant",content:JSON.stringify(proposal)},finish_reason:"stop"}]}));
+  const task=matrixPlan.tasks[0]!;
+  proposal={...matrixPlan,tasks:[{...task,requirements:["R1","R1"],files:["./sum.cjs","sum.cjs",".\\sum.test.cjs"]}]};
+  const spec=await generateSpecification("Implement sum",session,"");
+  assert.deepEqual(spec.tasks,matrixPlan.tasks);
+  assert.equal(spec.testFile,"sum.test.cjs");
+  for(const tasks of [
+    [{...task,files:["sum.test.cjs"]}],
+    [{...task,files:["../sum.cjs","sum.test.cjs"]}],
+    [task,{...task,id:"T2",files:["SUM.cjs"]}],
+    [{...task,dependencies:["T1"]}],
+    [{...task,files:["dist/sum.cjs"]}],
+  ]){
+    proposal={...matrixPlan,tasks};
+    await assert.rejects(generateSpecification("Implement sum",session,""),/invalid-output/);
+  }
+});
+
+test("a fast plan correction that hits overload retains its instructions on the backup key",async t=>{
+  const {bindModelKeys}=await import("./providers.js");
+  const router=model("openrouter","openrouter/free");
+  const {gateway,session}=setup(t,{models:[router]});
+  t.after(bindModelKeys(gateway.config.models[0]!,["offline-primary-key","offline-backup-key"],0));
+  session.hooks.numberedModels=true;
+  const sent:string[]=[];
+  t.mock.method(globalThis,"fetch",async(_url:string,init:RequestInit)=>{
+    sent.push(String(init.body));
+    if(sent.length===2)return Response.json({error:{code:503,message:"overload"}},{status:503});
+    const content=JSON.stringify(sent.length===1?{...matrixPlan,tasks:[{...matrixPlan.tasks[0],dependencies:["T1"]}]}:matrixPlan);
+    return Response.json({id:"retry",model:router.id,created:1,object:"chat.completion",
+      choices:[{index:0,message:{role:"assistant",content},finish_reason:"stop"}]});
+  });
+  assert.equal((await generateSpecification("Implement sum",session,"")).testFile,matrixPlan.testFile);
+  assert.equal(sent.length,3);
+  assert.deepEqual(session.history.map(e=>e.keySlot),[1,1,1,1,2]);
+  for(const raw of sent.slice(1)){
+    const body=JSON.parse(raw);
+    assert.equal(body.response_format,undefined);
+    assert.match(body.messages[0].content,/dependency is missing or circular.*JSON object matching this schema/s);
+  }
 });

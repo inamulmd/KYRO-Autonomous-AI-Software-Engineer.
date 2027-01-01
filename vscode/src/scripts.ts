@@ -1,7 +1,7 @@
 import * as vscode from "vscode";
 import path from "node:path";
 import fs from "node:fs";
-import {createHash} from "node:crypto";
+import {createHash,randomBytes} from "node:crypto";
 
 export type Launch={label:string;description:string;detail:string;cwd:string;source:string;stamp:string;script?:string;executable?:string};
 
@@ -75,4 +75,11 @@ export async function stop(){
   if(!choices.length){void vscode.window.showInformationMessage("No KYRO project scripts are running.");return;}
   const selected=await vscode.window.showQuickPick(choices,{title:"KYRO  /  Stop a running task"});
   selected?.execution.terminate();
+}
+
+export function commandTask(folder:vscode.WorkspaceFolder,value:string){
+  const task=new vscode.Task({type:"kyro",file:".",script:"command-"+randomBytes(6).toString("hex")},folder,
+    "Project command","KYRO",new vscode.ShellExecution(value,{cwd:folder.uri.fsPath}),[]);
+  task.presentationOptions={reveal:vscode.TaskRevealKind.Always,panel:vscode.TaskPanelKind.Dedicated,focus:true};
+  return task;
 }

@@ -5,6 +5,8 @@ import {fileURLToPath} from "node:url";
 
 process.chdir(fileURLToPath(new URL(".",import.meta.url)));
 const options={absWorkingDir:process.cwd(),platform:"node",bundle:true,target:"node22",minify:true,legalComments:"inline",metafile:true};
+await build({entryPoints:["../desktop/workspace-intent.ts"],platform:"browser",target:"es2022",
+  bundle:true,format:"iife",globalName:"kyroIntent",outfile:"media/workspace-intent.js"});
 const engine=await build({...options,entryPoints:["src/engine.ts"],format:"esm",outfile:"dist/engine.mjs",
   banner:{js:"import {createRequire as kyroRequire} from 'node:module';const require=kyroRequire(import.meta.url);"},
   plugins:[{name:"no-dotenv",setup(b){

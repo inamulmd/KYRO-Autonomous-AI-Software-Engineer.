@@ -1,5 +1,7 @@
+import { missingPrefixes, plannedProbe } from "./target-probe.js";
 import { contentDigest } from "./action-tracker.js";
-import { assertReviewable } from "../git/review.js";
+import { directoryChain } from "../project/destination.js";
+import { assertReviewable, sensitivePath } from "../git/review.js";
 import { redact } from "../../ai/providers.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -114,13 +116,21 @@ export class ToolExecutor {
     return evidence+" in "+rel;
   }
 
-  readFile(rel: string, toolCallId: string): string {
+  // A missing planned path is an observation. It never proves a write or grants approval.
+  private missing(toolName: keyof typeof missingPrefixes, rel: string, toolCallId: string, newFiles: readonly string[]) {
+    if (!plannedProbe(toolName, rel, newFiles)) throw new Error(missingPrefixes[toolName] + rel);
+    const result = "This path does not exist yet. Use create_file for the reviewed file. KYRO creates parent folders on approval.";
+    this.tracker.log({ type: "code_analysis", status: "executed", path: this.norm(rel),
+      details: { after: result, toolName, toolCallId } });
+    return result;
+  }
+
+  readFile(rel: string, toolCallId: string, newFiles: readonly string[] = []): string {
     this.assertNotExcluded(rel, "read_file");
     const abs = this.resolveSafe(rel);
-    if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) {
-      throw new Error(`File not found: ${rel}`);
-    }
-    const st = fs.statSync(abs);
+    const st = fs.lstatSync(abs, { throwIfNoEntry: false });
+    if (!st) return this.missing("read_file", rel, toolCallId, newFiles);
+    if (!st.isFile()) throw new Error(missingPrefixes.read_file + rel);
     if (st.size > this.config.maxFileSizeToRead) {
       throw new Error(`File too large: ${rel}`);
     }
@@ -205,6 +215,84 @@ export class ToolExecutor {
     return `Staged delete: ${key}`;
   }
 
+  // Native picker only. Folder removal is never a model tool or a recursive operation.
+  private readonly folderStamps=new Map<string,string>();
+
+  private folderPath(rel:string) {
+    if (!rel || rel.includes("\\") || rel.includes("$(") || sensitivePath(rel) ||
+        rel.split("/").some(p=>!p || p.startsWith(".") || /^(vendor|coverage)$/i.test(p)))
+      throw Error("Choose a visible project subfolder.");
+    return this.resolveSafe(rel);
+  }
+
+  emptyFolders(includeContents=false) {
+    const choices:{name:string;stamp:string}[]=[];
+    const queue:string[]=[];
+    const addChildren=(prefix:string,entries:fs.Dirent[])=>{
+      for (const entry of entries) {
+        if (queue.length>=2000) break;
+        if (entry.isDirectory() && !entry.isSymbolicLink()) queue.push(prefix+entry.name);
+      }
+    };
+    addChildren("",fs.readdirSync(this.config.codebasePath,{withFileTypes:true}));
+    for (const name of queue) {
+      if (name.length>500) continue;
+      try {
+        const dir=this.folderPath(name);
+        const entries=fs.readdirSync(dir,{withFileTypes:true});
+        if (entries.length) addChildren(name+"/",entries);
+        if (!entries.length || includeContents) choices.push({name,stamp:contentDigest(directoryChain(dir))});
+      } catch { /* Skip protected, linked, unreadable and disappearing folders. */ }
+    }
+    return {choices,limited:queue.length===2000};
+  }
+
+  checkEmptyFolder(name:string,stamp=this.folderStamps.get(name)) {
+    const dir=this.folderPath(name);
+    if (!stamp || contentDigest(directoryChain(dir))!==stamp || fs.readdirSync(dir).length)
+      throw Error("Folder changed or is no longer empty. Review the folders again.");
+    return dir;
+  }
+
+  // Expand a native selection into a bounded list of individual actions, children first.
+  folderContents(roots:{name:string;stamp:string}[]) {
+    const seen=new Set<string>();
+    const entries:{name:string;stamp?:string}[]=[];
+    const visit=(name:string,expected?:string)=>{
+      if(seen.has(name.toLowerCase())) throw Error("Select each folder once without its parent.");
+      seen.add(name.toLowerCase());
+      if(seen.size>20) throw Error("Choose smaller folders. Review up to 20 files and folders at once.");
+      const dir=this.folderPath(name);
+      const stamp=contentDigest(directoryChain(dir));
+      if(expected && expected!==stamp) throw Error("Folder changed. Select it again.");
+      for(const child of fs.readdirSync(dir,{withFileTypes:true}).sort((a,b)=>a.name.localeCompare(b.name))){
+        const item=name+"/"+child.name;
+        if(child.isSymbolicLink() || child.name.startsWith(".") || child.name.includes("\\") ||
+           sensitivePath(item) || item.length>500) throw Error("Folder contains hidden, linked or protected items. Review files separately.");
+        if(child.isDirectory()) visit(item);
+        else {
+          if(!child.isFile()) throw Error("Unsupported folder entry.");
+          if(seen.has(item.toLowerCase())) throw Error("Ambiguous file names.");
+          seen.add(item.toLowerCase());
+          if(seen.size>20) throw Error("Choose smaller folders. Review up to 20 files and folders at once.");
+          this.resolveSafe(item);
+          entries.push({name:item});
+        }
+      }
+      entries.push({name,stamp});
+    };
+    for(const root of roots)visit(root.name,root.stamp);
+    return entries;
+  }
+
+  stageEmptyFolderRemoval(name:string,stamp:string,toolCallId:string,afterContents=false) {
+    if (!this.config.tools.allowFileModification) throw Error("Folder removal disabled");
+    if (!afterContents) this.checkEmptyFolder(name,stamp);
+    this.folderStamps.set(name,stamp);
+    this.tracker.log({type:"folder_delete",path:name,status:"pending",
+      details:{toolCallId,after:"Remove this empty directory only."}});
+  }
+
   createFolder(rel: string, toolCallId: string): string {
     if (!this.config.tools.allowFolderCreation)
       throw new Error("Folder creation disabled");
@@ -226,10 +314,11 @@ export class ToolExecutor {
     return `Staged folder: ${key}`;
 }
 
-  listFiles(rel: string,recursive: boolean, toolCallId: string,): string {
+  listFiles(rel: string, recursive: boolean, toolCallId: string, newFiles: readonly string[] = []): string {
     this.assertNotExcluded(rel, "list_files");
     const abs = this.resolveSafe(rel);
-    if (!fs.existsSync(abs)) throw new Error(`list_files: not found: ${rel}`);
+    if (!fs.lstatSync(abs, { throwIfNoEntry: false }))
+      return this.missing("list_files", rel, toolCallId, newFiles);
 
     const lines: string[] = [];
     const walk = (dir: string, prefix: string) => {
@@ -265,11 +354,12 @@ searchFiles(
   globPattern: string,
   contentQuery: string | undefined,
   toolCallId: string,
+  newFiles: readonly string[] = [],
 ): string {
     this.assertNotExcluded(rootRel, "search_files");
     const rootAbs = this.resolveSafe(rootRel);
-    if (!fs.existsSync(rootAbs))
-      throw new Error(`search_files: root not found: ${rootRel}`);
+    if (!fs.lstatSync(rootAbs, { throwIfNoEntry: false }))
+      return this.missing("search_files", rootRel, toolCallId, newFiles);
 
     const results: string[] = [];
     const regexFromGlob = (g: string): RegExp => {
@@ -327,10 +417,10 @@ searchFiles(
     return out || "(no matches)";
   }
 
-  analyzeCodebase(rootRel: string, toolCallId: string): string {
+  analyzeCodebase(rootRel: string, toolCallId: string, newFiles: readonly string[] = []): string {
     const rootAbs = this.resolveSafe(rootRel);
-    if (!fs.existsSync(rootAbs))
-      throw new Error(`analyze_codebase: not found: ${rootRel}`);
+    if (!fs.lstatSync(rootAbs, { throwIfNoEntry: false }))
+      return this.missing("analyze_codebase", rootRel, toolCallId, newFiles);
 
     let files = 0;
     let dirs = 0;
@@ -477,8 +567,8 @@ searchFiles(
 
   verify(action: ActionLog): string {
     const file = this.resolveSafe(action.path);
-    if (action.type === "file_delete") {
-      if (fs.existsSync(file)) throw new Error("File still exists");
+    if (action.type === "file_delete" || action.type === "folder_delete") {
+      if (fs.existsSync(file)) throw new Error("Path still exists");
       return "Verified absence";
     }
     if (action.type === "folder_create") {
@@ -499,7 +589,10 @@ searchFiles(
 
   private applyFile(action: ActionLog): string {
     const target = this.resolveSafe(action.path);
-    if (action.type === "folder_create") {
+    if (action.type === "folder_delete") {
+      // rmdir also refuses any entry added between the final check and the system call.
+      fs.rmdirSync(this.checkEmptyFolder(action.path));
+    } else if (action.type === "folder_create") {
       fs.mkdirSync(target, { recursive: true });
     } else if (action.type === "file_create") {
       fs.mkdirSync(path.dirname(target), { recursive: true });
@@ -552,6 +645,7 @@ searchFiles(
   }
 
   clearStaging(): void {
+    this.folderStamps.clear();
     this.pendingExtensions.clear();
     this.overlay.clear();
     this.deleted.clear();

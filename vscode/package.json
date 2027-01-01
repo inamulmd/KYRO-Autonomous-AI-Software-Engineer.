@@ -2,13 +2,13 @@
   "name": "kyro",
   "displayName": "KYRO",
   "description": "Ask about your project, plan changes, review diffs and verify with tests.",
-  "version": "0.1.1",
+  "version": "0.1.21",
   "publisher": "inamulmd",
   "license": "ISC",
   "type": "module",
   "main": "./dist/extension.cjs",
   "engines": {
-    "vscode": "^1.105.0"
+    "vscode": "^1.106.0"
   },
   "categories": [
     "AI",
@@ -37,19 +37,19 @@
   ],
   "contributes": {
     "viewsContainers": {
-      "activitybar": [
+      "secondarySidebar": [
         {
-          "id": "kyro",
+          "id": "kyroSidebar",
           "title": "KYRO",
           "icon": "media/kyro.svg"
         }
       ]
     },
     "views": {
-      "kyro": [
+      "kyroSidebar": [
         {
           "id": "kyro.agent",
-          "name": "Agent",
+          "name": "KYRO",
           "type": "webview"
         }
       ]
@@ -102,17 +102,17 @@
         {
           "command": "kyro.newChat",
           "when": "view == kyro.agent",
-          "group": "navigation@0"
+          "group": "kyro@0"
         },
         {
           "command": "kyro.run",
           "when": "view == kyro.agent",
-          "group": "navigation@1"
+          "group": "kyro@1"
         },
         {
           "command": "kyro.providers",
           "when": "view == kyro.agent",
-          "group": "navigation@2"
+          "group": "kyro@2"
         },
         {
           "command": "kyro.stop",

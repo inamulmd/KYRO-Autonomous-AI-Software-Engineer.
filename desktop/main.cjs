@@ -6,9 +6,15 @@ const resources=new Map([
   ["openrouter.models","https://openrouter.ai/models?max_price=0"],
   ["gemini.keys","https://aistudio.google.com/apikey"],
   ["gemini.models","https://ai.google.dev/gemini-api/docs/models"],
+  ["openai.keys","https://platform.openai.com/api-keys"],
+  ["openai.models","https://platform.openai.com/docs/models"],
+  ["xai.keys","https://console.x.ai/"],
+  ["xai.models","https://docs.x.ai/developers/models"],
   ["groq.keys","https://console.groq.com/keys"],
   ["groq.models","https://console.groq.com/docs/models"],
   ["ollama.models","https://ollama.com/library"],
+  ["ollama-cloud.keys","https://ollama.com/settings/keys"],
+  ["ollama-cloud.models","https://ollama.com/search?c=cloud"],
 ]);
 const page=pathToFileURL(path.join(__dirname,"index.html")).href;
 const smoke=process.env.KYRO_DESKTOP_SMOKE==="1";

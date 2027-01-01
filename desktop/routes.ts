@@ -2,10 +2,10 @@ import {checkProvider} from "./provider-check.js";
 import {z} from "zod";
 import {ModelGateway,modelGateway,RoutingSession} from "../ai/model-gateway.js";
 import {isFree,modelSchema} from "../ai/model-pool.js";
-import {bindModelKeys,credential,registry} from "../ai/providers.js";
+import {bindModelKeys,credential,ollamaCloudId,registry} from "../ai/providers.js";
 import {contentDigest} from "../modes/agent/action-tracker.js";
 
-const provider=z.enum(["openrouter","gemini","groq","ollama"]);
+const provider=z.enum(["openrouter","gemini","groq","ollama","ollama-cloud","openai","xai"]);
 type Provider=z.infer<typeof provider>;
 const key=z.string().trim().min(8).max(2048).regex(/^[\x21-\x7e]+$/);
 const legacyEntry=z.strictObject({
@@ -28,6 +28,10 @@ export type Vault={
   load:(scope:string)=>Promise<string|null>;
   save:(scope:string,value:string)=>Promise<void>;
 };
+export const modelTestOperation=z.strictObject({
+  type:z.literal("testModel"),workspace:z.string(),revision:z.number().int(),
+  provider,model:z.string().min(1).max(160),confirmed:z.literal(true),
+});
 export const keyTestOperation=z.strictObject({
   type:z.literal("testKey"),workspace:z.string(),revision:z.number().int(),
   provider:provider.exclude(["ollama"]),model:z.string().trim().min(1).max(500),
@@ -39,6 +43,7 @@ export const routeOperation=z.strictObject({
     z.strictObject({kind:z.literal("add"),provider,model:z.string().trim().min(1).max(500),
       key:key.optional(),reuse:z.string().optional(),confirmed:z.literal(true)}),
     z.strictObject({kind:z.enum(["remove","toggle","up","down","providerUp","providerDown"]),id:z.string()}),
+    z.strictObject({kind:z.literal("position"),id:z.string(),position:z.number().int().min(1).max(100)}),
     z.strictObject({kind:z.literal("edit"),id:z.string(),model:z.string().trim().min(1).max(500),
       key:key.optional(),confirmed:z.literal(true)}),
     z.strictObject({kind:z.enum(["replace","addKey"]),id:z.string(),key}),
@@ -51,9 +56,12 @@ type Change=z.infer<typeof routeOperation>["change"];
 
 const links:Record<Provider,RegExp>={
   openrouter:/^openrouter\.ai\/([^/]+\/[^/]+)$/,
+  openai:/^(?:platform\.openai\.com\/docs|developers\.openai\.com\/api\/docs|api\.openai\.com\/v1)\/models\/([^/]+)$/,
+  xai:/^(?:docs\.(?:x\.ai|grok\.com)(?:\/developers)?|api\.(?:x\.ai|grok\.com)\/v1)\/models\/([^/]+)$/,
   groq:/^console\.groq\.com\/docs\/model\/([^/]+)$/,
   gemini:/^(?:ai\.google\.dev\/gemini-api\/docs\/models|aistudio\.google\.com\/docs\/models|generativelanguage\.googleapis\.com\/v1beta\/models)\/([^/]+)$/,
   ollama:/^ollama\.com\/library\/([^/]+)$/,
+  "ollama-cloud":/^ollama\.com\/library\/([^/]+)$/,
 };
 
 export function modelId(company:Provider,value:string){
@@ -64,7 +72,15 @@ export function modelId(company:Provider,value:string){
     if (url.protocol!=="https:" || url.username || url.password || !match) throw Error("Use a model ID or an official model page for this provider.");
     id=match[1]!;
   }
+  if((company==="openai" || company==="xai") && (!/^[a-z0-9][\w.:-]*$/i.test(id) || /^(?:sk|xai)-/i.test(id)))
+    throw Error("Enter the API model ID here. Paste the key in the API key field.");
   if(company==="gemini") id=id.replace(/^models\//,"");
+  if(company==="ollama-cloud"){
+    const tag=ollamaCloudId(id);
+    if(!/^[a-z0-9][a-z0-9_.-]*(?::[a-z0-9][a-z0-9_.-]*)?$/i.test(tag) || tag!==ollamaCloudId(tag))
+      throw Error("Enter an Ollama Cloud model ID such as gemma4:31b.");
+    id="ollama-cloud/"+tag;
+  }
   const parsed=modelSchema.safeParse({id,provider:company,billing:"free",inputCost:0,outputCost:0});
   if (!parsed.success || !isFree(parsed.data) || id.includes("://") || /(?:^|[-:/])cloud(?:$|[-:/])/i.test(id) && company==="ollama") {
     throw Error(company==="openrouter" ? "Use openrouter/free or an OpenRouter model ID ending in :free." : "Enter a valid local or free model ID.");
@@ -80,7 +96,8 @@ function build(workspace:string,rows:Entry[],allowed:Provider[]){
   const companies=[...new Set(rows.map(row=>row.provider))];
   const models=rows.map(({id,provider,enabled},priority)=>{
     if (modelId(provider,id)!==id || secrets.some(secret=>id.includes(secret))) throw Error("Invalid model ID.");
-    const existing=base.models.find(m=>m.id===id && m.provider===provider);
+    const existing=base.models.find(m=>m.provider===provider && (m.id===id ||
+      provider==="ollama-cloud" && ollamaCloudId(m.id)===ollamaCloudId(id)));
     if(existing && (!isFree(existing) || !existing.enabled)) throw Error("This model is restricted by your local configuration.");
     return {
       billing:"free" as const,inputCost:0,outputCost:0,tools:true,structured:true,
@@ -98,7 +115,7 @@ function build(workspace:string,rows:Entry[],allowed:Provider[]){
   const slots=rows.reduce((total,row)=>total+(row.enabled ? 1+row.extra.length : 0),0);
   const gateway=new ModelGateway({
     ...base,models,allowedProviders:companies,providerOptions,profiles:{},strategy:"priority",
-    maxAttempts:explicit.maxAttempts ?? Math.min(10,Math.max(base.maxAttempts,slots)),
+    maxAttempts:explicit.maxAttempts ?? Math.min(10,Math.max(base.maxAttempts,slots+1)),
   });
   if (new Set(rows.map(row=>row.id)).size!==rows.length) throw Error("Each model ID must be unique.");
   return gateway;
@@ -115,7 +132,7 @@ export class WorkspaceRoutes {
   private custom=false;
   private blocked=false;
   gateway=modelGateway();
-  constructor(private readonly vault?:Vault){}
+  constructor(private readonly vault?:Vault,readonly numberedModels=false){}
 
   private activate(rows:Entry[],gateway:ModelGateway,custom:boolean) {
     const cooldowns=new RoutingSession(this.gateway).cooldowns();
@@ -213,6 +230,29 @@ export class WorkspaceRoutes {
     if(this.custom && !this.rows.some(row=>row.enabled))throw Error("No models enabled. Enable or add a model in Settings.");
   }
 
+  async testModel(input:z.infer<typeof modelTestOperation>,signal:AbortSignal){
+    if(!this.vault || this.blocked || !this.numberedModels)throw Error("Model checks require VS Code settings.");
+    if(input.workspace!==this.workspace || input.revision!==this.revision ||
+      (await this.vault.load("shared"))!==this.snapshot)throw Error("Settings changed. Reopen Models.");
+    signal.throwIfAborted();
+    const row=this.rows.find(r=>r.id===input.model && r.provider===input.provider);
+    const model=this.gateway.config.models.find(m=>m.id===input.model && m.provider===input.provider);
+    if(!row || !model || !this.gateway.eligible(model,this.workspace))throw Error("Enable and allow this model for the project first.");
+    if(this.gateway.resetAt(model)>Date.now())throw Error("This model is cooling down. Wait for its retry time.");
+    const secret=activeKey(row);
+    if(row.provider!=="ollama" && !secret)throw Error("Save a key before testing this model.");
+    const gateway=build(this.workspace,[{...row,key:secret,extra:[],selected:0}],[row.provider]);
+    gateway.config.autoResume=false;
+    const release=secret && bindModelKeys(gateway.config.models[0]!,[secret],0);
+    try{
+      const session=new RoutingSession(gateway);
+      session.bindWorkspace(this.workspace);
+      session.requestLimit=Math.min(session.requestLimit,4);
+      const {checkCompatibility}=await import("./model-check.js");
+      return await checkCompatibility(session,signal);
+    }finally{if(release)release();}
+  }
+
   async testKey(input:z.infer<typeof keyTestOperation>,signal:AbortSignal){
     if(!this.vault || this.blocked)throw Error("Protected storage is unavailable.");
     if(input.workspace!==this.workspace || input.revision!==this.revision ||
@@ -275,7 +315,7 @@ export class WorkspaceRoutes {
         if(match.provider!==company || !secret)throw Error("Choose a distinct model ID or add a new key for this model.");
         addKey(match,secret);
       }else{
-        const last=rows.findLastIndex(row=>row.provider===company);
+        const last=this.numberedModels ? -1 : rows.findLastIndex(row=>row.provider===company);
         rows.splice(last<0?rows.length:last+1,0,entry.parse({id,provider:company,enabled:true,key:secret}));
       }
     }else{
@@ -319,6 +359,12 @@ export class WorkspaceRoutes {
         }
       }
       else if(change.kind==="toggle")row.enabled=!row.enabled;
+      else if(change.kind==="position"){
+        if(!this.numberedModels || change.position>rows.length)throw Error("Invalid model position.");
+        // Keep the complete entry, including its key selection and grants, intact.
+        rows.splice(index,1);
+        rows.splice(change.position-1,0,row);
+      }
       else if(change.kind==="providerUp" || change.kind==="providerDown"){
         const groups=[...new Set(rows.map(r=>r.provider))];
         const from=groups.indexOf(row.provider),to=from+(change.kind==="providerUp"?-1:1);

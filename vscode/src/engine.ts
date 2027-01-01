@@ -29,8 +29,8 @@ function secret(scope:string,value?:string){
 const app=new Desktop(store,undefined,{
   load:secret,list:async()=>[],
   save:async(scope,value)=>{await secret(scope,value);},
-});
-app.onApprovalChange=()=>port.postMessage({refresh:true});
+},"vscode");
+app.onApprovalChange=app.onRoutingChange=()=>port.postMessage({refresh:true});
 port.on("message",async packet=>{
   if(packet.ticket){pending.get(packet.ticket)?.(packet);return;}
   const {id,request}=packet;

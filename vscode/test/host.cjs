@@ -14,6 +14,9 @@ exports.run=async()=>{
     log("Extension activated on startup");
     const commands=await vscode.commands.getCommands(true);
     for(const cmd of ["open","providers","newChat","run","stop","folder"])assert.ok(commands.includes("kyro."+cmd));
+    const {viewsContainers,views}=extension.packageJSON.contributes;
+    assert.ok(viewsContainers.secondarySidebar?.some(({id})=>views[id]?.some(view=>view.id==="kyro.agent")));
+    await vscode.commands.executeCommand("workbench.view.explorer");
     await vscode.commands.executeCommand("kyro.open");
     log("Agent focused");
     const database=path.join(process.env.KYRO_TEST_STORAGE,"User/globalStorage/inamulmd.kyro/tasks.sqlite");
@@ -30,10 +33,18 @@ exports.run=async()=>{
     for(let i=0;i<150 && !fs.existsSync(database);i++)await new Promise(resolve=>setTimeout(resolve,200));
     assert.ok(fs.existsSync(database),"Agent worker failed to start");
     log("Sidebar connected to bundled engine and opened task database");
-    const {scripts,projectTask}=require("../src/scripts.ts");
+    const {scripts,projectTask,commandTask}=require("../src/scripts.ts");
     const folder=vscode.workspace.workspaceFolders[0];
     const root=folder.uri.fsPath;
     assert.equal(path.relative(path.join(path.dirname(marker),"sample"),root),"");
+    const evidence=path.join(root,"command-result.txt");
+    fs.writeFileSync(path.join(root,"check.cjs"),'require("node:fs").writeFileSync("command-result.txt","ok")');
+    await vscode.tasks.executeTask(commandTask(folder,"node check.cjs"));
+    // File creation can be observed before the writer flushes its contents.
+    const ready=file=>fs.statSync(file,{throwIfNoEntry:false})?.size>0;
+    for(let i=0;i<100 && !ready(evidence);i++)await new Promise(resolve=>setTimeout(resolve,150));
+    assert.equal(fs.readFileSync(evidence,"utf8"),"ok");
+    log("Reviewed shell task ran in the selected folder");
     const manifest=path.join(root,"package.json");
     fs.writeFileSync(manifest,JSON.stringify({scripts:{backend:"node server.cjs","bad & name":"invalid"}}));
     fs.writeFileSync(path.join(root,"server.cjs"),[
@@ -47,7 +58,7 @@ exports.run=async()=>{
     const running=await vscode.tasks.executeTask(projectTask(folder,choices[0]));
     try{
       const address=path.join(root,"port");
-      for(let i=0;i<120 && !fs.existsSync(address);i++)await new Promise(resolve=>setTimeout(resolve,200));
+      for(let i=0;i<120 && !ready(address);i++)await new Promise(resolve=>setTimeout(resolve,200));
       assert.ok(fs.existsSync(address),"Backend did not start");
       const port=Number(fs.readFileSync(address,"utf8"));
       const response=await fetch("http://127.0.0.1:"+port,{signal:AbortSignal.timeout(5000)});

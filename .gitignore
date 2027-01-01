@@ -6,3 +6,5 @@ build/
 .vscode/
 .idea/
 .kyro/
+
+vscode/media/workspace-intent.js

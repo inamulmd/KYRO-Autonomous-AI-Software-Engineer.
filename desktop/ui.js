@@ -375,6 +375,9 @@ function outputProblem(event){
     "repeated-tool":"The model reused a tool call ID.",
     "incomplete":"The model response ended before a complete result was available.",
     "response-format":"KYRO could not parse the provider response.",
+    "invalid-json":"The model returned invalid JSON.",
+    "schema-mismatch":"The response did not match the required fields or types.",
+    "plan-constraints":"The plan failed checks for files, requirements or dependencies.",
     "tool-history":"Gemini rejected the previous tool call history. Review verified files before retrying.",
     "blocked":"The provider filtered the model response.",
   })[event.outputIssue] || "KYRO could not use the model response.";
@@ -391,7 +394,9 @@ function showRouting(s){
   const events=s.events || [];
   for(let i=seenEvents;i<events.length;i++){
     const e=events[i];
-    if(e.event==="retry"){
+    if(e.event==="retry" && e.reason==="local-schema-validation"){
+      message(e.model+" rejected the plan format. Retrying once with local JSON validation.");
+    }else if(e.event==="retry"){
       message(outputProblem(events[i-1] || {})+" Asking "+e.model+" for a fresh tool call.");
     }else if(e.event==="switch" && e.model===e.from && e.keySlot){
       message("Trying Key "+e.keySlot+" on "+e.model+" after "+e.reason+".");
@@ -595,7 +600,8 @@ function routingSettings(box){
     key.type="password";key.autocomplete="new-password";key.spellcheck=false;key.maxLength=2048;
     key.placeholder=editing?"Leave blank to keep "+slot:"Paste your API key";key.minLength=8;
     terms.type="checkbox";terms.required=true;
-    label.append(terms,el("span","I authorize this provider for "+state.name+" and confirm unbilled access with tool calls and structured output."));
+    const consent=el("span");
+    label.append(terms,consent);
     const modelField=field("Model ID or model page link",model),sourceField=field("Credential",source),keyField=field("API key",key);
     function credential(){
       clearError();key.value="";
@@ -607,12 +613,16 @@ function routingSettings(box){
       terms.checked=editing && provider.authorized;
       test.hidden=local;
       info.textContent=provider.endpoint;
-      const suggested=company==="gemini"?geminiId:company==="openrouter"?"openrouter/free":"";
-      const alreadySaved=data.custom && data.items.some(item=>item.id===suggested);
-      model.value=previous?.id || (alreadySaved?"":suggested);
+      const hosted=company==="ollama-cloud";
+      consent.textContent="I authorize this provider for "+state.name+" and confirm unbilled access with tool calls"+(hosted?".":" and structured output.");
+      const suggested=hosted?"gemma4:31b":company==="gemini"?geminiId:company==="openrouter"?"openrouter/free":"";
+      const alreadySaved=data.custom && data.items.some(item=>item.id===(hosted?"ollama-cloud/":"")+suggested);
+      model.value=(hosted?previous?.id.replace(/^ollama-cloud\//,""):previous?.id) || (alreadySaved?"":suggested);
       model.placeholder=local?"Installed Ollama model tag":"Paste an exact model ID or official page link";
       hint.textContent=company==="openrouter"?"Use openrouter/free or a model ending in :free.":local?
         "Use an installed local model with tool support.":"Use a free, unbilled account. Billing cannot be verified automatically.";
+      if(company==="openai" || company==="xai")hint.textContent="Choose a Chat Completions model with tools. API charges may apply. Confirm unbilled access before use.";
+      if(hosted)hint.textContent="Enter a cloud model ID such as gemma4:31b. KYRO validates plan JSON locally. No local Ollama server needed.";
       if(company==="gemini"){
         hint.textContent="Use the model ID from Google AI Studio. The API key name stays in AI Studio. Confirm free access for your account.";
         if(!previous && !alreadySaved)hint.append(button("Use "+geminiId,()=>{
@@ -643,8 +653,12 @@ function routingSettings(box){
     if(!editing)panel.append(field("Provider",select));
     panel.append(info,links,modelField,hint,sourceField,keyField,label);
     const note=el("small","Test key checks access and the model list without sending a prompt or saving changes.");
-    note.hidden=select.value==="ollama";
-    select.addEventListener("change",()=>{note.hidden=select.value==="ollama";});
+    const regularNote=note.textContent;
+    function showTestNote(){
+      note.hidden=select.value==="ollama";
+      note.textContent=select.value==="ollama-cloud"?"Test key checks the balance endpoint’s status and public model list. KYRO discards balance details and sends no prompt.":regularNote;
+    }
+    select.addEventListener("change",showTestNote);showTestNote();
     panel.append(note);
     if(!data.custom)panel.append(el("small","The first save replaces desktop environment routing. You can restore it later."));
     if(!editing)panel.append(el("small",additional?"KYRO tries the selected key first. Other saved keys are backups. Shared limits still apply.":

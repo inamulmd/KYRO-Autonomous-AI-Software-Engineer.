@@ -1,9 +1,9 @@
 import { adaptiveScore, complexity, estimate, limitMicros, reservation, usd, type Policy, type Spending, type DailySpend } from "./task-routing.js";
 import type { PauseRecord } from "./checkpoint.js";
 import { setTimeout as sleep } from "node:timers/promises";
-import { modelKeyOrder, observeQuota, permitted, quotaReset, registry, supportsLocal, workspaceIdentity, type Quota } from "./providers.js";
+import { matchingKeySlots, modelKeyOrder, observeQuota, permitted, quotaReset, registry, supportsLocal, workspaceIdentity, type Quota } from "./providers.js";
 import { AttemptTimeout, limited } from "./timeout.js";
-import { classify, InvalidOutput, type OutputIssue, ModelFailure, RoutingPaused, type Reason } from "./model-errors.js";
+import { classify, embeddedProviderCode, InvalidOutput, type OutputIssue, type PlanProblem, RequestFailure, type RequestIssue, ModelFailure, RoutingPaused, SchemaUnavailable, type Reason } from "./model-errors.js";
 import { configuredPool, discoverFreeModels, isFree, priced, parsePool, type Model, type Profile, type PoolInput } from "./model-pool.js";
 
 export type Purpose = "chat" | "plan" | "code" | "debug" | "review" | "docs" | "vision" | "inspect";
@@ -13,10 +13,15 @@ export interface RouteEvent {
   provider?: string;
   previousProvider?: string;
   keySlot?: number;
+  position?: number;
   elapsedMs?: number;
   httpStatus?: number;
+  providerCode?: number;
+  billingScope?: "shared" | "key";
   localTimeout?: boolean;
   outputIssue?: OutputIssue;
+  planIssue?: PlanProblem;
+  requestIssue?: RequestIssue;
   retryAt?: number;
   event: "selected" | "switch" | "retry" | "failure" | "paused" | "resumed";
   reason?: string;
@@ -24,6 +29,8 @@ export interface RouteEvent {
 }
 
 export interface RoutingHooks {
+  fallbackOnConfiguration?: boolean;
+  numberedModels?: boolean;
   retryRecovered?:boolean;
   retryToolCall?:boolean;
   save?: (record: PauseRecord) => void;
@@ -41,11 +48,13 @@ export interface Request {
   structured?: boolean;
   plainText?: boolean;
   retryToolCall?: boolean;
+  repairPlan?: boolean;
   checkBeforeResume?: () => void;
   checkpoint?: (error: RoutingPaused) => PauseRecord;
 }
 
 export interface Attempt {
+  promptSchema?: boolean;
   retryToolCall?: boolean;
   keyIndex?: number | undefined;
   purpose: Purpose;
@@ -86,6 +95,38 @@ export class RoutingSession {
   requests = 0;
   active = "";
   readonly preferredKeys = new Map<string,number>();
+  // Keep a billing rejection out of subsequent tool turns in the same task.
+  private readonly blockedSlots = new Map<string,Set<number>>();
+  private readonly rejectedModels = new Set<string>();
+
+  get orderedAuto() {
+    return this.hooks.numberedModels && !this.permittedModels && !this.policy && !this.gateway.manual;
+  }
+
+  skipRejected(model:Model, keyIndex:number|undefined, failure:ModelFailure) {
+    this.rejectedModels.add(model.id);
+    if(failure.reason!=="budget")return;
+    for(const other of this.gateway.config.models){
+      if(other.provider!==model.provider)continue;
+      if(failure.scope==="shared"){
+        this.rejectedModels.add(other.id);
+        continue;
+      }
+      const slots=matchingKeySlots(model,keyIndex,other);
+      if(!slots.length)continue;
+      const blocked=this.blockedSlots.get(other.id) ?? new Set<number>();
+      for(const slot of slots)blocked.add(slot);
+      this.blockedSlots.set(other.id,blocked);
+      if(blocked.size >= (modelKeyOrder(other).length || 1))this.rejectedModels.add(other.id);
+    }
+  }
+
+  available(model:Model) {return !this.rejectedModels.has(model.id);}
+
+  keyOrder(model:Model) {
+    const blocked=this.blockedSlots.get(model.id);
+    return modelKeyOrder(model,this.preferredKeys.get(model.id)).filter(i=>!blocked?.has(i));
+  }
   preferred = "";
   preferredFor?: Purpose;
   reportedTokens = 0;
@@ -205,8 +246,10 @@ export class RoutingSession {
   }
 
   record(event: Omit<RouteEvent, "at">) {
-    const provider = this.gateway.config.models.find(m => m.id === event.model)?.provider;
-    const item = { ...event, ...(provider && {provider}), at: this.gateway.now() };
+    const index = this.gateway.config.models.findIndex(m => m.id === event.model);
+    const provider = this.gateway.config.models[index]?.provider;
+    const item = { ...event, ...(provider && {provider}),
+      ...(this.hooks.numberedModels && index>=0 && {position:index+1}), at: this.gateway.now() };
     this.history.push(item);
     this.gateway.recent.push(item);
     if (this.gateway.recent.length > 100) this.gateway.recent.shift();
@@ -215,14 +258,16 @@ export class RoutingSession {
 
   // Allow time for saved backup keys without extending ordinary single-key
   // requests or changing the per-model timeout, attempt cap or caller signal.
-  interactiveDeadline(parent?:AbortSignal) {
+  interactiveDeadline(parent?:AbortSignal, purpose?:Purpose) {
     const gateway=this.gateway;
     const workspace=this.workspace;
-    const ready=gateway.config.models.filter(m=>gateway.eligible(m,workspace,this) && gateway.resetAt(m)<=gateway.now());
-    const slots=ready.map(m=>modelKeyOrder(m).length || 1);
+    const ready=gateway.config.models.filter(m=>this.available(m) && gateway.eligible(m,workspace,this) && gateway.resetAt(m)<=gateway.now());
+    const slots=ready.map(m=>this.keyOrder(m).length || 1);
     const attempts=Math.min(gateway.config.maxAttempts,this.requestLimit-this.requests,
       slots.reduce((total,n)=>total+n,0));
-    const duration=slots.some(n=>n>1) ? Math.min(120_000,Math.max(60_000,attempts*30_000)) : 60_000;
+    const slowPlan=purpose==="plan" && this.hooks.numberedModels && ready.some(m=>m.id==="openrouter/free");
+    const duration=slowPlan || slots.some(n=>n>1) ?
+      Math.min(120_000,Math.max(60_000,attempts*30_000+(slowPlan?30_000:0))) : 60_000;
     const deadline=Date.now()+duration;
     const timeout=AbortSignal.timeout(duration);
     return {deadline,signal:parent ? AbortSignal.any([parent,timeout]) : timeout};
@@ -419,9 +464,16 @@ export class ModelGateway {
   }
 
   async route<T>(session: RoutingSession, req: Request, run: (attempt: Attempt) => Promise<T>): Promise<T> {
+    // Start new tasks at #1. After a valid reply, continue from that model
+    // across plan approval and tool turns. Recovered earlier models come last.
+    const models=this.config.models;
+    const start=session.orderedAuto && session.preferred ? models.findIndex(m=>m.id===session.preferred) : 0;
+    const sequence=start>0 ? [...models.slice(start),...models.slice(0,start)] : models;
     const tried = new Set<string>();
     const transient = new Set<string>();
-    let pending: {model: Model; slots: number[]; retryToolCall?: boolean} | undefined;
+    const rejectedProviders = new Set<string>();
+    let pending: {model: Model; slots: number[]; retryToolCall?: boolean; promptSchema?:boolean} | undefined;
+    const triedPromptSchema=new Set<string>();
     let retriedToolCall=false;
     let attempts=0;
     let reason = session.lastFailure || (session.policy?.paid ? "no eligible authorized model" : "no compatible free model");
@@ -437,7 +489,7 @@ export class ModelGateway {
       checkBudget();
       const workspace = session.workspace;
       const last = this.config.models.find(m => m.id === session.active)?.provider;
-      const compatible = this.config.models.filter(m => this.eligible(m,workspace,session) &&
+      const compatible = sequence.filter(m => session.available(m) && this.eligible(m,workspace,session) &&
         supportsLocal(m, req.purpose) &&
         (this.config.autoProviderSwitch || !last || last === m.provider) &&
         (this.config.autoModelSwitch || last !== m.provider || session.active === m.id) &&
@@ -452,13 +504,13 @@ export class ModelGateway {
         const scope=affordable.length ? "Daily" : "Task";
         throw new Error(scope+" model cost budget exhausted"+(tried.size ? " after "+reason : ""));
       }
-      const ready = candidates.filter(m => (!tried.has(m.id) || m===pending?.model) && this.resetAt(m) <= now);
+      const ready = candidates.filter(m => !rejectedProviders.has(m.provider) && (!tried.has(m.id) || m===pending?.model) && this.resetAt(m) <= now);
       // During a long failover a previous route may have finished cooling down.
       // Allow one more inference only, after all distinct options have been tried.
-      if(!ready.length && session.hooks.retryRecovered && req.checkBeforeResume &&
+      if(!ready.length && !session.orderedAuto && session.hooks.retryRecovered && req.checkBeforeResume &&
          !session.permittedModels && !session.policy && tried.size>=2 && attempts===tried.size &&
          attempts<this.config.maxAttempts && transient.has(session.active)){
-        const recovered=candidates.filter(m=>m.id!==session.active && transient.has(m.id) && this.resetAt(m)<=now);
+        const recovered=candidates.filter(m=>!rejectedProviders.has(m.provider) && m.id!==session.active && transient.has(m.id) && this.resetAt(m)<=now);
         if(recovered.length){
           req.checkBeforeResume();
           ready.push(...recovered);
@@ -469,11 +521,13 @@ export class ModelGateway {
       // A model fault stays within this provider first. Shared limits remove the whole group.
       const rank = (m: Model) => this.privacyFirst && m.provider === "ollama" ? -2 :
         (tried.size > 0 || session.preferred) && m.provider === last ? -1 : this.prioritiesByProvider.get(m.provider)!;
-      ready.sort((a,b) => rank(a) - rank(b) || Number(b.id === preferred) - Number(a.id === preferred) ||
+      // VS Code stores one ordered list across providers. Filtering preserves
+      // its positions, including when two models from one company are separated.
+      if(!session.orderedAuto)ready.sort((a,b) => rank(a) - rank(b) || Number(b.id === preferred) - Number(a.id === preferred) ||
         this.score(a, req,session) - this.score(b, req,session) || a.priority - b.priority);
       const model = ready.find(m=>m===pending?.model) ?? ready[0];
       if (!model || attempts >= this.config.maxAttempts) {
-        const next = Math.min(...candidates.map(m => this.resetAt(m)));
+        const next = Math.min(...candidates.filter(m=>!rejectedProviders.has(m.provider)).map(m => this.resetAt(m)));
         if (next > now && Number.isFinite(next) && !tried.size) reason = "cooldown";
         throw new RoutingPaused(reason, Number.isFinite(next) && next > now ? next : undefined);
       }
@@ -486,15 +540,17 @@ export class ModelGateway {
             !session.affordable(model)) continue;
         const retry = pending?.model===model ? pending : undefined;
         if(retry)req.checkBeforeResume?.();
-        const order=modelKeyOrder(model,session.preferredKeys.get(model.id));
+        const order=session.keyOrder(model);
         const slots=retry?.slots ?? order;
         const [keyIndex,...remainingKeys]=slots;
-        const slot=keyIndex!==undefined && order.length>1 ? {keySlot:keyIndex+1} : {};
+        const slot=keyIndex!==undefined && (session.hooks.numberedModels || order.length>1) ? {keySlot:keyIndex+1} : {};
         pending=undefined;
         const settle=session.reserve(model);
         tried.add(model.id);
         attempts++;
-        if (retry?.retryToolCall) {
+        if(retry?.promptSchema){
+          session.record({event:"retry",model:model.id,...slot,reason:"local-schema-validation"});
+        }else if (retry?.retryToolCall) {
           session.record({event:"retry",model:model.id,...slot,reason:"invalid-output"});
         } else if (retry) {
           session.record({event:"switch",from:model.id,model:model.id,previousProvider:model.provider,...slot,reason:session.lastFailure});
@@ -507,6 +563,11 @@ export class ModelGateway {
         const started=this.now();
         const h = this.health.get(model.id)!;
         const planning = req.purpose === "plan";
+        const slowPlan=session.hooks.numberedModels && planning && model.provider==="openrouter" &&
+          model.id==="openrouter/free" && model.timeoutMs===30_000;
+        const hasNext=session.orderedAuto && attempts<this.config.maxAttempts &&
+          session.requests+1<Math.min(session.requestLimit,this.config.maxRequests) &&
+          ready.some(m=>m!==model && (m.provider===model.provider?this.config.autoModelSwitch:this.config.autoProviderSwitch));
         if (planning) h.plans++;
         else h.toolTurns++;
         session.requests++;
@@ -531,17 +592,22 @@ export class ModelGateway {
         try {
           // Reserve time for a fallback and for reporting the final attempt
           // before the outer cancellation signal fires.
-          let timeout=Math.min(model.timeoutMs, req.timeoutMs ?? Infinity);
-          if(req.deadline!==undefined && (retry || remainingKeys.length)){
+          let cap=req.timeoutMs ?? Infinity;
+          if(req.deadline!==undefined && (slowPlan || retry || remainingKeys.length || ready.length>1)){
             const slots=Math.min(1+remainingKeys.length+Number(ready.length>1),this.config.maxAttempts-attempts+1);
-            timeout=Math.min(timeout,Math.max(1,Math.floor((req.deadline-Date.now()-100)/slots)));
+            cap=Math.min(cap,Math.max(1,Math.floor((req.deadline-Date.now()-100)/slots)));
           }
-          const result = await limited(req.signal, timeout,
-            "Provider", signal => run({ model, keyIndex, signal, requiresTools, retryToolCall:!!retry?.retryToolCall, usage:counts=>{if (!signal.aborted) usage(counts);}, purpose:req.purpose,
+          // No speculative requests. Limit silence on an unproven route only
+          // when another model is ready. A response restores the normal budget.
+          const timeout=Math.min(model.timeoutMs,cap);
+          const firstResponse=hasNext && session.preferred!==model.id ? Math.min(timeout,12_000) : timeout;
+          const result = await limited(req.signal, firstResponse,
+            "Provider", (signal,extendTo) => run({ model, keyIndex, signal, requiresTools, retryToolCall:!!retry?.retryToolCall, promptSchema:!!retry?.promptSchema, usage:counts=>{if (!signal.aborted) usage(counts);}, purpose:req.purpose,
               authorize: () => !closed && !signal.aborted && this.eligible(model,session.workspace,session),
               headers: (headers,status) => {
                 if (closed || signal.aborted) return;
                 httpStatus=status;
+                if(status===200)extendTo(slowPlan?Math.min(60_000,cap):timeout);
                 observeQuota(this.quotas.get(model.provider)!,headers,this.now());
               } }));
           req.signal.throwIfAborted();
@@ -559,16 +625,71 @@ export class ModelGateway {
         } catch (error) {
           req.signal.throwIfAborted();
           const failure = classify(error,this.now(),model.provider);
+          const providerCode=embeddedProviderCode(error,model.provider);
+          const elapsedMs=Math.max(0,Math.round(this.now()-started));
           session.preferred = "";
           session.lastFailure = reason = failure.reason;
           session.record({event:"failure", ...slot, model:model.id, reason,
             ...(failure instanceof InvalidOutput && {outputIssue:failure.issue}),
-            elapsedMs:Math.max(0,Math.round(this.now()-started)),
-            ...(httpStatus!==undefined && httpStatus>=400 && httpStatus<=599 && {httpStatus}),
+            ...(failure instanceof InvalidOutput && failure.planIssue && {planIssue:failure.planIssue}),
+            ...(failure instanceof RequestFailure && {requestIssue:failure.issue}),
+            elapsedMs,
+            ...(httpStatus!==undefined && httpStatus>=200 && httpStatus<=599 && {httpStatus}),
+            ...(providerCode && {providerCode}),
+            ...(reason==="budget" && session.orderedAuto && (httpStatus===402 || providerCode===402) &&
+              {billingScope:failure.scope==="shared"?"shared":"key"}),
             ...(error instanceof AttemptTimeout && {localTimeout:true})});
+          // A fresh plan can repair a wire-format failure, never a refusal.
+          // Reserve room for untried routes. No tool calls or edits are replayed.
+          const malformed=failure instanceof InvalidOutput &&
+            ["invalid-json","response-format","schema-mismatch","plan-constraints","incomplete"].includes(failure.issue);
+          const rejected=failure instanceof RequestFailure &&
+            (failure.issue==="generation-failed" || failure.issue==="schema-rejected");
+          const correctable=req.repairPlan && (malformed || rejected || failure instanceof SchemaUnavailable);
+          const routerFallback=failure instanceof SchemaUnavailable && model.id==="openrouter/free" && !hasNext;
+          // A slow invalid plan already used a full start window. Combine the
+          // correction with the backup attempt instead of splitting the remaining
+          // time between another try on this key and the next eligible route.
+          const slowInvalid=slowPlan && malformed && elapsedMs>=model.timeoutMs;
+          const nextModel=slowInvalid && !remainingKeys.length && hasNext;
+          if(!nextModel && !triedPromptSchema.has(model.id) && (correctable || routerFallback) && planning && req.structured &&
+             isFree(model) && !session.policy?.paid && !failure.retryMs && attempts+ready.length<=this.config.maxAttempts &&
+             session.requests+ready.length<=Math.min(session.requestLimit,this.config.maxRequests) &&
+             this.resetAt(model)<=this.now()){
+            h.failures++;
+            h.reason=failure.reason;
+            triedPromptSchema.add(model.id);
+            pending={model,slots:slowInvalid && remainingKeys.length ? remainingKeys : slots,promptSchema:true};
+            session.onChange?.();
+            continue;
+          }
           if (["authentication","configuration","denied","budget"].includes(reason)) {
             h.failures++;
             h.reason = failure.reason;
+            // Only an actual provider 402 can advance Auto. Never retry a local
+            // spending limit, the rejected model or a billing-blocked key.
+            const billing=reason==="budget" && (httpStatus===402 || providerCode===402);
+            if(session.orderedAuto && (reason==="configuration" || billing)){
+              session.skipRejected(model,keyIndex,failure);
+              const next=candidates.some(m=>session.available(m) && !tried.has(m.id) &&
+                (m.provider===model.provider?this.config.autoModelSwitch:this.config.autoProviderSwitch) &&
+                this.resetAt(m)<=this.now());
+              if(next && attempts<this.config.maxAttempts){
+                session.onChange?.();
+                continue;
+              }
+              throw new ModelFailure(failure.reason);
+            }
+            // A rejected request shape is unlikely to improve with another key.
+            // Only Auto may take it to a different, already authorized free provider.
+            if(reason==="configuration" && session.hooks.fallbackOnConfiguration && !session.permittedModels &&
+               !session.policy && this.config.autoProviderSwitch && attempts<this.config.maxAttempts &&
+               candidates.some(m=>m.provider!==model.provider && !rejectedProviders.has(m.provider) &&
+                 !tried.has(m.id) && this.resetAt(m)<=this.now())){
+              rejectedProviders.add(model.provider);
+              session.onChange?.();
+              continue;
+            }
             throw new ModelFailure(failure.reason);
           }
           // Retry inference through the normal admission and budget checks. Delay
@@ -577,11 +698,15 @@ export class ModelGateway {
             (reason==="rate-limit" && failure.scope==="key");
           // One fresh, non-streamed decision for a reviewed file step. Reuse
           // the same key and model, without resubmitting any rejected content.
-          const repair=req.retryToolCall && requiresTools && !retriedToolCall &&
+          const repair=!hasNext && req.retryToolCall && requiresTools && !retriedToolCall &&
             (ready.length===1 || attempts+1<this.config.maxAttempts) &&
             failure instanceof InvalidOutput && failure.issue!=="blocked" && failure.issue!=="repeated-tool" &&
-            !session.policy && (httpStatus===undefined || httpStatus<400);
-          if ((repair || retryable && remainingKeys.length) && !failure.retryMs &&
+            !session.policy && (httpStatus===undefined || httpStatus<400 ||
+              (httpStatus===400 && model.provider==="groq" && failure.issue==="invalid-tool"));
+          // Another key cannot reconnect an unreachable server. Preserve key
+          // fallback for provider responses and when this is the only model.
+          const unreachable=hasNext && httpStatus===undefined && (reason==="timeout" || reason==="network");
+          if ((repair || retryable && !unreachable && remainingKeys.length) && !failure.retryMs &&
               attempts<this.config.maxAttempts && this.resetAt(model)<=this.now()) {
             h.failures++;
             h.reason=failure.reason;
@@ -589,12 +714,18 @@ export class ModelGateway {
             if(repair){
               retriedToolCall=true;
               pending={model,slots,retryToolCall:true};
-            }else pending={model,slots:remainingKeys};
+            }else pending={model,slots:remainingKeys,promptSchema:!!retry?.promptSchema};
             session.onChange?.();
             continue;
           }
           if(["timeout","network","overload","provider-down"].includes(reason))transient.add(model.id);
-          this.fail(model,failure);
+          // A malformed plan is specific to the goal. The tried set still
+          // prevents loops in this request. Keep the route available for
+          // unrelated questions and new plans, honoring any real quota reset.
+          if(planning && malformed && !failure.retryMs){
+            h.failures++;
+            h.reason=failure.reason;
+          }else this.fail(model,failure);
           if (["network","overload","timeout"].includes(reason) &&
               [...tried].filter(id=>this.config.models.find(m=>m.id===id)?.provider===model.provider).length >= 2 &&
               candidates.some(m=>m.provider !== model.provider)) {

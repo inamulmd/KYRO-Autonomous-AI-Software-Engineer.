@@ -1,4 +1,7 @@
-import {interfaceGap} from "../modes/spec/specification.js";
+import {cleanupRequest} from "./workspace-intent.js";
+import {reviewedSources,testQualityIssue} from "../modes/spec/quality.js";
+import {testSetupIssue} from "../modes/spec/acceptance.js";
+import {checkCommand,interfaceGap} from "../modes/spec/specification.js";
 import path from "node:path";
 import fs from "node:fs";
 import {randomUUID} from "node:crypto";
@@ -6,11 +9,11 @@ import {z} from "zod";
 import {Chats,chatOperation} from "./chats.js";
 import {Website} from "./preview.js";
 import {answerQuestion,projectContext,structureOnly} from "./questions.js";
-import {keyTestOperation,routeOperation,WorkspaceRoutes,type Vault} from "./routes.js";
+import {modelTestOperation,keyTestOperation,routeOperation,WorkspaceRoutes,type Vault} from "./routes.js";
 import {RoutingSession,type RouteEvent} from "../ai/model-gateway.js";
 import {redact,workspaceIdentity} from "../ai/providers.js";
 import {TaskStore} from "../modes/task-store.js";
-import {Planner,canPlanFix,canRetrySpecification} from "../modes/planner/planner.js";
+import {Planner,canPlanFix,canReviewNewTests,canRetrySpecification} from "../modes/planner/planner.js";
 import type {Plan} from "../modes/planner/types.js";
 import {TaskRun,type Approval,type Infer} from "../modes/agent/agent.js";
 import {ActionTracker,contentDigest} from "../modes/agent/action-tracker.js";
@@ -20,12 +23,21 @@ import {assertReviewable,cleanDisplay,reviewActions,sensitivePath} from "../mode
 import {directoryChain} from "../modes/project/destination.js";
 import {taskView} from "../modes/task-view.js";
 
+// A specification can create and edit targets only. Route filesystem removal
+// to the local review flow, including old reports that describe file deletion.
+function removalGoal(text:string){return !!cleanupRequest(text);}
+function removalSpec(spec?:Plan["specification"]){
+  return !!spec && (spec.tasks.some(t=>removalGoal(t.description)) ||
+    spec.requirements.some(r=>removalGoal(r.description)));
+}
+const removalHint="Use Local to choose files or folders for deletion. Nothing has been removed. No model is needed.";
+
 const id=z.string().min(1).max(140);
 const file=z.string().min(1).max(500).refine(p=>!sensitivePath(p) && !p.includes("\\") &&
   p.split("/").every(part=>part && part!==".." && part!=="." && !part.startsWith(".")));
 const message=z.string().trim().min(1).max(4000).refine(v=>redact(v)===v && cleanDisplay(v)===v);
 const operation=z.discriminatedUnion("type",[
-  routeOperation,keyTestOperation,chatOperation,
+  routeOperation,keyTestOperation,modelTestOperation,chatOperation,
   z.strictObject({type:z.literal("chatState")}),
   z.strictObject({type:z.literal("siteReview")}),
   z.strictObject({type:z.literal("siteStart"),nonce:z.string().uuid()}),
@@ -34,13 +46,20 @@ const operation=z.discriminatedUnion("type",[
   z.strictObject({type:z.literal("tree"),dir:z.union([file,z.literal("")])}),
   z.strictObject({type:z.literal("read"),file}),
   z.strictObject({type:z.literal("save"),file,hash:z.string().length(64),body:z.string().max(256000)}),
+  z.strictObject({type:z.literal("emptyFolders"),includeContents:z.boolean().optional()}),
+  z.strictObject({type:z.literal("removeEmptyFolders"),includeContents:z.boolean().optional(),folders:z.array(z.strictObject({
+    name:file,stamp:z.string().regex(/^[a-f0-9]{64}$/),
+  })).min(1).max(20).refine(items=>new Set(items.map(item=>item.name.toLowerCase())).size===items.length)}),
+  z.strictObject({type:z.literal("removeFiles"),files:z.array(file).min(1).max(20)
+    .refine(names=>new Set(names.map(name=>name.toLowerCase())).size===names.length)}),
   z.strictObject({type:z.literal("command"),command:message.refine(v=>!v.includes("\n"))}),
   z.strictObject({type:z.literal("ask"),goal:message,model:z.string().max(200)}),
   z.strictObject({type:z.literal("plan"),goal:message,model:z.string().max(200)}),
   z.strictObject({type:z.literal("revise"),id,feedback:message}),
-  z.strictObject({type:z.literal("run"),id}),
+  z.strictObject({type:z.literal("createFolder"),file}),
+  z.strictObject({type:z.literal("run"),id,taskAccess:z.boolean().optional()}),
   z.strictObject({type:z.literal("fix"),id,model:z.string().max(200)}),
-  z.strictObject({type:z.literal("retry"),id,model:z.string().max(200)}),
+  z.strictObject({type:z.literal("retry"),id,freshTests:z.boolean().optional(),model:z.string().max(200)}),
   z.strictObject({type:z.literal("cancel"),id}),
   z.strictObject({type:z.literal("decide"),id,nonce:z.string().uuid(),accept:z.boolean()}),
   z.strictObject({type:z.literal("history")}),
@@ -50,8 +69,8 @@ const operation=z.discriminatedUnion("type",[
 ]);
 
 type Draft={plan:Plan;planner:Planner;routing:RoutingSession;expires:number};
-type Prompt={id:string;nonce:string;preview:string;expiresAt:number;finish:(accept:boolean)=>void};
-type Save=Extract<z.infer<typeof operation>,{type:"save"|"command"}>;
+type Prompt={id:string;nonce:string;preview:string;removals:string[];emptyFolders:boolean;withContents:boolean;expiresAt:number;finish:(accept:boolean)=>void};
+type Manual=Extract<z.infer<typeof operation>,{type:"save"|"command"|"createFolder"|"removeFiles"|"removeEmptyFolders"}>;
 const displayError=(e:unknown)=>cleanDisplay(e instanceof Error ? e.message : "Operation failed").slice(0,800);
 
 // The desktop uses the local CLI identity for workspace memory, checkpoints and recovery.
@@ -63,6 +82,7 @@ export class Desktop {
   private draft:Draft|undefined;
   private prompt:Prompt|undefined;
   onApprovalChange?:(pending:boolean)=>void;
+  onRoutingChange?:()=>void;
   private active:{id:string;stop:AbortController;done:Promise<void>}|undefined;
   private outcome:{id:string;status:string;error?:string;summary?:string;output?:string}|undefined;
   private planning:AbortController|undefined;
@@ -73,8 +93,8 @@ export class Desktop {
   private keyCheck:AbortController|undefined;
   private events:RouteEvent[]=[];
   private get gateway(){return this.routes.gateway;}
-  constructor(private readonly store:TaskStore,private readonly infer?:Infer,vault?:Vault) {
-    this.routes=new WorkspaceRoutes(vault);
+  constructor(private readonly store:TaskStore,private readonly infer?:Infer,vault?:Vault,private readonly host:"desktop"|"vscode"="desktop") {
+    this.routes=new WorkspaceRoutes(vault,host==="vscode");
     this.chats=new Chats(vault);
   }
 
@@ -129,6 +149,21 @@ export class Desktop {
     return record;
   }
 
+  private checkTestSetup(record:ReturnType<TaskStore["inspect"]>){
+    const {data}=record;
+    if(!data.steps.some(step=>step.id==="CHECK" && step.status==="failed") || !data.specification)return;
+    const name=data.specification.testFile;
+    try {
+      const {body,hash}=this.read(name);
+      const spec=data.specification;
+      const issue=testSetupIssue(this.root,name,body) ?? testQualityIssue(name,body,spec.requirements,
+        reviewedSources(this.reader(),spec.tasks.flatMap(t=>t.files)));
+      const unchanged=spec.testHash ? hash===spec.testHash : data.actions.some(a=>a.stepId==="TESTS" && a.path===name && a.contentHash===hash &&
+        a.userApproved && a.status==="executed");
+      if(issue)return {issue,canReview:unchanged && canReviewNewTests(record)};
+    } catch { /* Historical evidence stays available when the file cannot be inspected. */ }
+  }
+
   private models() {
     if (!this.root || !this.routes.available) return [];
     return this.gateway.config.models.filter(m=>m.tools && m.structured && this.gateway.eligible(m,this.identity))
@@ -136,7 +171,14 @@ export class Desktop {
   }
 
   private session(selected:string) {
-    const routing=new RoutingSession(this.gateway,{notify:event=>this.events.push(event)});
+    const routing=new RoutingSession(this.gateway,{
+      fallbackOnConfiguration:!selected,
+      numberedModels:this.routes.numberedModels,
+      notify:event=>{
+        this.events.push(event);
+        if(this.planning)this.onRoutingChange?.();
+      },
+    });
     routing.bindWorkspace(this.root);
     if(selected){
       const match=this.models().find(m=>m.id===selected);
@@ -165,7 +207,8 @@ export class Desktop {
       planning:!!this.planning,active:this.active?.id,progress,outcome:this.outcome,
       draft:plan && {id:plan.id,goal:plan.goal,spec:plan.specification,steps:plan.steps,
         interfaceGap:plan.specification && interfaceGap(plan.goal,plan.specification)},
-      approval:this.prompt && {id:this.prompt.id,nonce:this.prompt.nonce,preview:this.prompt.preview,expiresAt:this.prompt.expiresAt},
+      approval:this.prompt && {id:this.prompt.id,nonce:this.prompt.nonce,preview:this.prompt.preview,removals:this.prompt.removals,
+        emptyFolders:this.prompt.emptyFolders,withContents:this.prompt.withContents,expiresAt:this.prompt.expiresAt},
     };
   }
 
@@ -184,7 +227,10 @@ export class Desktop {
         resolve(accept && !signal.aborted && Date.now()<expiresAt);
         this.onApprovalChange?.(false);
       };
-      this.prompt={id:key,nonce:randomUUID(),preview,expiresAt,finish};
+      const emptyFolders=actions.every(a=>a.type==="folder_delete");
+      const removals=actions.filter(a=>a.type==="file_delete" || a.type==="folder_delete").map(a=>a.path);
+      const withContents=!emptyFolders && actions.some(a=>a.type==="folder_delete");
+      this.prompt={id:key,nonce:randomUUID(),preview,removals,emptyFolders,withContents,expiresAt,finish};
       signal.addEventListener("abort",abort,{once:true});
       this.onApprovalChange?.(true);
     });
@@ -204,10 +250,15 @@ export class Desktop {
     this.active={id:key,stop,done};
   }
 
-  // Manual saves and terminal commands share the runtime's lock, journal and action checks.
-  private manual(input:Save) {
+  // Native file selections, saves and commands share the lock, journal and action checks.
+  private manual(input:Manual) {
     this.idle();
-    const label=input.type==="command" ? "Terminal command" : "Edit "+input.file;
+    this.events=[];
+    const count=input.type==="removeFiles" ? input.files.length : input.type==="removeEmptyFolders" ? input.folders.length : 0;
+    const tree=input.type==="removeEmptyFolders" && input.includeContents;
+    const unit=tree ? "folder" : input.type==="removeEmptyFolders" ? "empty folder" : "file";
+    const selected=count+" selected "+unit+(count===1?"":"s");
+    const label=input.type==="createFolder" ? "Create folder "+input.file : input.type==="command" ? "Terminal command" : input.type==="save" ? "Edit "+input.file : "Remove "+selected;
     const plan=new Planner(this.store).createPlanFromSteps(label,[{id:"manual",description:label,dependencies:[]}]);
     this.execute(plan.id,signal=>this.store.queue.exclusive(this.root,async()=>{
       this.check();
@@ -217,27 +268,70 @@ export class Desktop {
       run.tracker.stepId=step.id;
       const save=this.store.journal("cli",plan,run);
       run.tracker.onChange=save;
+      let manifest="";
       try {
         await run.runFixed(()=>{
           if (input.type==="command") run.executor.queueShell(input.command,randomUUID());
-          else {
+          else if(input.type==="createFolder"){
+            run.executor.createFolder(input.file,randomUUID());
+            if(fs.existsSync(path.join(this.root,input.file))) throw Error("That path already exists.");
+          }
+          else if (input.type==="removeEmptyFolders") {
+            const entries=tree ? run.executor.folderContents(input.folders) : input.folders;
+            manifest=JSON.stringify(entries);
+            for (const {name,stamp} of entries) {
+              if(stamp)run.executor.stageEmptyFolderRemoval(name,stamp,randomUUID(),!!tree);
+              else {
+                this.read(name);
+                run.executor.deleteFile(name,randomUUID());
+              }
+            }
+          } else if (input.type==="removeFiles") {
+            for (const name of input.files) {
+              const {body}=this.read(name);
+              run.executor.deleteFile(name,randomUUID());
+              if (run.tracker.getActions().at(-1)?.details.before!==body) throw Error("File changed while staging. Select files again.");
+            }
+          } else {
             const {body,hash}=this.read(input.file);
             if (input.hash!==hash) throw new Error("File changed on disk. Reopen it before saving.");
             if (body===input.body) throw new Error("No edits to save.");
             run.executor.modifyFile(input.file,input.body,randomUUID());
           }
-        },()=>this.check());
+        },()=>{
+          this.check();
+          if(input.type==="createFolder" && fs.existsSync(path.join(this.root,input.file)))throw Error("That path now exists.");
+          // Check the whole selection before the first write. The executor also checks each file at deletion.
+          if(input.type==="removeEmptyFolders"){
+            if(tree){
+              if(JSON.stringify(run.executor.folderContents(input.folders))!==manifest)throw Error("Folder contents changed. Review again.");
+              for(const a of run.tracker.getPendingMutations()){
+                if(a.type==="file_delete" && this.read(a.path).body!==a.details.before)throw Error("File changed. Review again.");
+              }
+            }else for (const {name} of input.folders) run.executor.checkEmptyFolder(name);
+          }
+          if (input.type==="removeFiles") for (const action of run.tracker.getPendingMutations()) {
+            if (action.type!=="file_delete" || this.read(action.path).body!==action.details.before)
+              throw Error("Selection changed on disk. Review the files again.");
+          }
+        });
         step.status="completed";
         plan.status="completed";
-        step.result=run.tracker.getActions()[0]?.evidence ?? "Completed";
+        step.result=count ? "Removed "+selected+"." : run.tracker.getActions()[0]?.evidence ?? "Completed";
       } catch (error) {
-        step.status="failed";
         step.error=displayError(error);
-        plan.status=signal.aborted ? "cancelled" : "failed";
+        const rejected=count>0 && step.error==="Actions rejected";
+        step.status=rejected ? "skipped" : "failed";
+        plan.status=signal.aborted || rejected ? "cancelled" : "failed";
+        if (rejected) step.error="Removal cancelled. No "+unit+"s were deleted.";
+        if (count) {
+          const removed=run.tracker.getActions().filter(a=>a.status==="executed" && (a.type==="file_delete" || a.type==="folder_delete")).length;
+          if (removed) step.error+=" Removed "+removed+" items. Check Task history.";
+        }
       } finally {save();}
       const shell=run.tracker.getActions()[0]?.shell;
       const output=shell ? cleanDisplay((shell.stdout+"\n"+shell.stderr).slice(0,24000)) : "";
-      return {status:plan.status,output,...(step.error && {error:step.error})};
+      return {status:plan.status,output,...(count && step.result ? {summary:step.result} : {}),...(step.error && {error:step.error})};
     }));
   }
 
@@ -264,7 +358,9 @@ export class Desktop {
         if(req.change.kind!=="append")this.idle();
         const write=this.writingChat.then(()=>this.chats.update(req));
         this.writingChat=write.then(()=>{},()=>{});
-        return write;
+        const result=await write;
+        if(["new","select","delete"].includes(req.change.kind))this.events=[];
+        return result;
       }
       case "siteReview":
         this.idle();
@@ -281,10 +377,12 @@ export class Desktop {
           throw error;
         }finally{this.configuring=false;}
       }
+      case "testModel":
       case "testKey": {
         this.idle();
         const check=this.keyCheck=new AbortController();
         try{
+          if(req.type==="testModel")return await this.routes.testModel(req,AbortSignal.any([check.signal,AbortSignal.timeout(60000)]));
           const signal=AbortSignal.any([check.signal,AbortSignal.timeout(12000)]);
           return await this.routes.testKey(req,signal);
         }finally{if(this.keyCheck===check)this.keyCheck=undefined;}
@@ -302,6 +400,13 @@ export class Desktop {
           .sort((a,b)=>Number(b.endsWith("/"))-Number(a.endsWith("/")) || a.localeCompare(b)).slice(0,500);
       }
       case "read": return this.read(req.file);
+      case "emptyFolders":
+        if (this.host!=="vscode") throw Error("Select folders in VS Code.");
+        this.idle();
+        return this.reader().emptyFolders(req.includeContents);
+      case "createFolder": case "removeEmptyFolders": case "removeFiles":
+        if (this.host!=="vscode") throw Error("Select items in VS Code.");
+        this.manual(req);break;
       case "save": case "command": this.manual(req);break;
       case "memory": return this.store.memory.list("cli",this.root).filter(m=>!m.stale).map(m=>({kind:m.category,text:m.body}));
       case "history": return this.store.list("cli").filter(t=>{
@@ -313,13 +418,16 @@ export class Desktop {
         let files;
         try { files=this.store.changes("cli",req.id).list(); } catch { /* No reviewable checkpoint. */ }
         const failed=data.steps.find(step=>step.status==="failed");
+        const cleanup=this.host==="vscode" && status==="failed" && !!data.specification &&
+          (removalGoal(data.goal) || removalSpec(data.specification));
+        const setup=cleanup?undefined:this.checkTestSetup(record);
         const last=data.history.at(-1);
         const modelFailed=!!failed && (failed.error?.startsWith("Routing paused") ||
           (last?.event==="failure" && last.reason===failed.error));
         const failures=modelFailed ? data.history.filter(e=>e.event==="failure").slice(-10) : [];
         const verified=Array.from(new Set(data.actions.filter(a=>a.status==="executed" && a.contentHash &&
           (a.type==="code_analysis" || a.userApproved)).map(a=>a.path)));
-        return {status,files,failures,verified,fixable:canPlanFix(record),retryable:canRetrySpecification(record),detail:taskView(this.store,"cli",req.id).detail,
+        return {status,files,failures,routing:data.history,verified,cleanup,setupIssue:setup?.issue,reviewNewTests:setup?.canReview,fixable:!cleanup && !setup && canPlanFix(record),retryable:!cleanup && canRetrySpecification(record),detail:taskView(this.store,"cli",req.id).detail,
           steps:data.steps,cost:data.costMicros,tokens:data.tokens,requests:data.requests};
       }
       case "diff":
@@ -330,6 +438,17 @@ export class Desktop {
         if (req.type!=="revise") this.idle();
         else if (!prior || prior.plan.id!==req.id || prior.expires<=Date.now()) throw new Error("Draft unavailable.");
         if(!prior)this.events=[];
+        if(this.host==="vscode"){
+          if((req.type==="plan" || req.type==="ask") && removalGoal(req.goal)){
+            this.outcome=undefined;
+            return {...this.state(),cleanup:true,notice:removalHint};
+          }
+          if(req.type==="revise" && removalGoal(req.feedback))throw Error("Discard the draft first. "+removalHint);
+          if(req.type==="fix"){
+            const {data}=this.record(req.id);
+            if(removalGoal(data.goal) || removalSpec(data.specification))throw Error(removalHint);
+          }
+        }
         if(req.type==="ask"){
           this.outcome=undefined;
           const greeting=/^(?:hi+|hey+|hello+)(?:[ ,]+kyro)?[!?. ]*$/i.test(req.goal);
@@ -364,12 +483,14 @@ export class Desktop {
         this.outcome=undefined;
         const signal=(this.planning=new AbortController()).signal;
         try {
-          const plan=req.type==="plan" ? await planner.createSpecification(req.goal,routing,signal,this.chats.context(req.goal)) :
+          const plan=req.type==="plan" ? await planner.createSpecification(req.goal,routing,signal,
+              this.chats.context(req.goal).filter(line=>this.host!=="vscode" || !removalGoal(line.text))) :
             await planner.reviseSpecification(req.id,req.type==="fix" ?
               "Fix the implementation using the failed check evidence. Preserve the original acceptance tests and requirements." :
               req.feedback,routing,signal);
           signal.throwIfAborted();
           this.check();
+          if(this.host==="vscode" && removalSpec(plan.specification))throw Error(removalHint);
           this.draft={plan,planner,routing,expires:Date.now()+300000};
         } catch(error){
           if(prior?.plan.status==="pending" && !signal.aborted)this.draft=prior;
@@ -379,10 +500,15 @@ export class Desktop {
       }
       case "retry": {
         this.idle();
+        if(this.host==="vscode"){
+          const {data}=this.record(req.id);
+          if(removalGoal(data.goal) || removalSpec(data.specification))throw Error(removalHint);
+        }
         this.routes.assertAvailable();
         const routing=this.session(req.model);
         const planner=new Planner(this.store);
-        const plan=planner.retrySpecification(req.id,routing);
+        if(req.freshTests && !this.checkTestSetup(this.record(req.id))?.canReview)throw Error("Test setup changed. Reopen the report.");
+        const plan=planner.retrySpecification(req.id,routing,req.freshTests);
         this.outcome=undefined;
         this.events=[];
         this.draft={plan,planner,routing,expires:Date.now()+300000};
@@ -391,16 +517,36 @@ export class Desktop {
       case "run": {
         const draft=this.draft;
         if (!draft || draft.plan.id!==req.id || draft.expires<=Date.now()) throw new Error("Plan unavailable.");
+        let approve=this.approve;
+        if(req.taskAccess){
+          const spec=draft.plan.specification;
+          if(this.host!=="vscode" || !spec)throw Error("A reviewed VS Code plan is required.");
+          // A grant lives in this invocation only. Never persist it in history or carry it to retries.
+          approve=async (actions,signal,expiresAt)=>{
+            this.check();
+            if(signal.aborted || !actions.length || this.active?.id!==req.id)return false;
+            const covered=actions.every(a=>{
+              if(a.workspace!==this.root || a.taskId!==req.id)return false;
+              if(a.stepId==="CHECK")return a.type==="tool_execute" && a.path==="shell" && a.details.command===checkCommand(spec);
+              if(a.stepId==="REPAIR")return a.type==="file_modify" && spec.tasks.some(t=>t.files.includes(a.path));
+              const files=a.stepId==="TESTS"?[spec.testFile]:spec.tasks.find(t=>t.id===a.stepId)?.files;
+              return (a.type==="file_create" || a.type==="file_modify") && files?.includes(a.path);
+            });
+            return covered || this.approve(actions,signal,expiresAt);
+          };
+        }
         this.draft=undefined;
         draft.routing.hooks.retryRecovered=true;
         draft.routing.hooks.retryToolCall=true;
         this.execute(req.id,async signal=>{
-          const result=await draft.planner.runPlan(req.id,this.approve,this.root,{
-            signal,routing:draft.routing,checkpoint:async()=>this.check(),...(this.infer && {infer:this.infer}),
+          const result=await draft.planner.runPlan(req.id,approve,this.root,{
+            signal,routing:draft.routing,repairAcceptance:this.host==="vscode",checkpoint:async()=>this.check(),...(this.infer && {infer:this.infer}),
           });
           const failed=result.steps.find(step=>step.status==="failed");
           const last=draft.routing.history.at(-1);
-          const summary=failed?.error==="Approval timed out" ?
+          const repaired=result.steps.find(s=>s.id==="CHECK" && s.status==="completed" && s.result?.includes("Passed after one repair."));
+          const summary=repaired ? "Completed after one implementation repair. The original acceptance checks passed." :
+            failed?.error==="Approval timed out" ?
             failed.id+" stopped because the action review expired. The pending changes were not applied." :
             failed && last?.event==="paused" && failed.error?.startsWith("Routing paused")?
             failed.id+" stopped. "+(last.model || "Routing")+" reported "+last.reason+"."+
